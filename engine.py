@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.3"
 APP_NAME = "Orbit"
 
 def get_base_dir() -> Path:
