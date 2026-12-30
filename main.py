@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QSpinBox, QGroupBox, QFormLayout, QAbstractScrollArea, QSystemTrayIcon, QMenu,
 )
 
+import re
 import engine as eng
 
 # ─────────────── workers ───────────────
@@ -195,7 +196,7 @@ class IconAnimator:
 
 
 
-def _make_tool_icon(kind: str, size: int = 18, color="#FFFFFF") -> QIcon:
+def _make_tool_icon(kind: str, size: int = 16, color="#1F2937") -> QIcon:
     from PySide6.QtGui import QPainter, QPen, QBrush, QPainterPath, QPixmap, QFont
     from PySide6.QtCore import QPointF, QRectF
     pm = QPixmap(size, size)
@@ -274,6 +275,7 @@ class MainWindow(QMainWindow):
         self._setup_tray_and_icons()
         self._load_state()
         self._update_title()
+        self.cmb_sysproxy.currentIndexChanged.connect(self._on_sysproxy_changed)
         QTimer.singleShot(80, self._apply_status)
 
     # ───────── 标题栏文案 ─────────
@@ -294,8 +296,18 @@ class MainWindow(QMainWindow):
             exe = eng.find_core_exe("xray") or eng.find_core_exe("xray-core")
             if not exe:
                 return ""
-            # 轻量：不阻塞启动，标题只标核心名
-            return " · Xray"
+            ver = ""
+            try:
+                import subprocess
+                r = subprocess.run([str(exe), "version"], capture_output=True, text=True, timeout=3)
+                line = (r.stdout or r.stderr or "").splitlines()[0] if (r.stdout or r.stderr) else ""
+                # Xray 26.12.22 (Xray ...
+                m = re.search(r"Xray\s+([\d.]+)", line, re.I)
+                if m:
+                    ver = m.group(1)
+            except Exception:
+                pass
+            return f" · Xray {ver}".rstrip() if ver else " · Xray"
         except Exception:
             return ""
 
@@ -314,7 +326,7 @@ class MainWindow(QMainWindow):
 
         self.resize(1100, 720)
         self.setMinimumSize(920, 560)
-        self.setStyleSheet("QMainWindow{background:#F3F4F6;}")
+        self.setStyleSheet("QMainWindow{background:#F3F4F6;}""QPushButton{border-radius:8px;}""QLineEdit{border-radius:14px;}""QComboBox{border-radius:6px;}")
 
         # 启动/停止不在顶栏占位，走菜单与托盘（对标 v2rayN）
         self.btn_start = QPushButton(); self.btn_start.hide()
@@ -357,8 +369,7 @@ class MainWindow(QMainWindow):
         m_sub.addAction("更新全部订阅 (通过代理)", lambda: self._on_update_subs(True, True))
         m_sub.addAction("更新当前订阅 (不通过代理)", lambda: self._on_update_subs(False, False))
         m_sub.addAction("更新当前订阅 (通过代理)", lambda: self._on_update_subs(True, False))
-        m_sub.addSeparator()
-        m_sub.addAction("从 URL 加载订阅…", self._prompt_load_url)
+        # URL 加载放在「+」与分组设置中
 
         m_set = mb.addMenu("⚙  设置")
         m_set.addAction("参数设置", self._show_settings_dialog)
@@ -387,15 +398,15 @@ class MainWindow(QMainWindow):
 
     def _circle_btn(self, kind: str, tip: str):
         b = QPushButton()
-        b.setFixedSize(36, 36)
-        b.setIcon(_make_tool_icon(kind, 18, "#FFFFFF"))
-        b.setIconSize(QSize(18, 18))
+        b.setFixedSize(30, 30)
+        b.setIcon(_make_tool_icon(kind, 15, "#1F2937"))
+        b.setIconSize(QSize(15, 15))
         b.setToolTip(tip)
         b.setCursor(Qt.PointingHandCursor)
         b.setStyleSheet(
-            "QPushButton{border-radius:18px;background:#60A5FA;border:none;}"
-            "QPushButton:hover{background:#3B82F6;}"
-            "QPushButton:pressed{background:#2563EB;}"
+            "QPushButton{border-radius:15px;background:#BFDBFE;border:none;}"
+            "QPushButton:hover{background:#93C5FD;}"
+            "QPushButton:pressed{background:#60A5FA;}"
         )
         return b
 
@@ -413,7 +424,7 @@ class MainWindow(QMainWindow):
         self.btn_edit_grp = self._circle_btn("pencil", "编辑订阅分组")
         self.btn_add_grp = self._circle_btn("plus", "添加订阅分组")
         self.btn_edit_grp.clicked.connect(self._on_group_settings)
-        self.btn_add_grp.clicked.connect(self._on_add_group)
+        self.btn_add_grp.clicked.connect(self._on_add_grp_menu)
         lay.addWidget(self.btn_edit_grp)
         lay.addWidget(self.btn_add_grp)
 
@@ -455,12 +466,20 @@ class MainWindow(QMainWindow):
             btn.setCheckable(True)
             btn.setChecked(name == self._active_group)
             btn.setCursor(Qt.PointingHandCursor)
+            btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+            # 短名称显示：本地前缀缩短
+            display = name
+            if name.startswith("本地:"):
+                display = name[3:] or name
+            btn.setText(display)
             btn.setStyleSheet(
-                "QPushButton{padding:6px 16px;border-radius:18px;border:1px solid #D1D5DB;"
+                "QPushButton{padding:5px 12px;border-radius:14px;border:1px solid #D1D5DB;"
                 "background:#FFFFFF;color:#374151;}"
                 "QPushButton:checked{background:#DBEAFE;color:#1D4ED8;border-color:#93C5FD;font-weight:600;}"
                 "QPushButton:hover{background:#F3F4F6;}"
             )
+            # 用 property 存真实组名
+            btn.setProperty("group_name", name)
             btn.clicked.connect(lambda checked=False, n=name: self._on_group_click(n))
             self._grp_bar.addWidget(btn)
 
@@ -483,6 +502,9 @@ class MainWindow(QMainWindow):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(28)
+        self.table.horizontalHeader().setFixedHeight(28)
+        self.table.setStyleSheet(self.table.styleSheet() + "QHeaderView::section{padding:2px 6px;}")
         self.table.setShowGrid(True)
         self.table.setStyleSheet(
             "QTableWidget{border:none;background:#FFFFFF;alternate-background-color:#F9FAFB;gridline-color:#E5E7EB;}"
@@ -547,16 +569,16 @@ class MainWindow(QMainWindow):
         tun_lab.setStyleSheet("font-size:12px;color:#4B5563;")
         self.chk_tun = QCheckBox()
         self.chk_tun.setText("")
-        self.chk_tun.setFixedSize(46, 24)
+        self.chk_tun.setFixedSize(52, 28)
+        self.chk_tun.setCursor(Qt.PointingHandCursor)
         self.chk_tun.setStyleSheet(
+            "QCheckBox{spacing:0px;}"
             "QCheckBox::indicator{width:48px;height:26px;border-radius:13px;}"
             "QCheckBox::indicator:unchecked{"
-            "  background:#CBD5E1;border:1px solid #94A3B8;"
-            "  image:none;}"
+            "  background:#E5E7EB;border:1px solid #D1D5DB;border-radius:13px;}"
             "QCheckBox::indicator:checked{"
-            "  background:#7C3AED;border:1px solid #6D28D9;}"
+            "  background:#93C5FD;border:1px solid #60A5FA;border-radius:13px;}"
         )
-        tun_l.addWidget(tun_lab)
         tun_l.addWidget(self.chk_tun)
         grid.addWidget(tun_wrap)
 
@@ -568,7 +590,10 @@ class MainWindow(QMainWindow):
         self.cmb_sysproxy.addItems(["清除系统代理", "自动配置系统代理", "PAC 模式", "不改变系统代理"])
         self.cmb_sysproxy.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.cmb_sysproxy.setStyleSheet(
-            "QComboBox{padding:2px 6px;border:1px solid #D1D5DB;border-radius:4px;background:white;}"
+            "QComboBox{padding:2px 6px;border:1px solid #D1D5DB;border-radius:6px;background:#FFFFFF;}"
+            "QComboBox QAbstractItemView{background:#FFFFFF;border:1px solid #D1D5DB;"
+            "selection-background-color:#DBEAFE;selection-color:#1E3A8A;outline:0;}"
+            "QComboBox QAbstractItemView::item{padding:6px 10px;min-height:22px;}"
         )
         # 按最长项收窄
         fm = self.cmb_sysproxy.fontMetrics()
@@ -586,7 +611,10 @@ class MainWindow(QMainWindow):
         self.cmb_route.setCurrentIndex(3)
         self.cmb_route.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.cmb_route.setStyleSheet(
-            "QComboBox{padding:2px 6px;border:1px solid #D1D5DB;border-radius:4px;background:white;}"
+            "QComboBox{padding:2px 6px;border:1px solid #D1D5DB;border-radius:6px;background:#FFFFFF;}"
+            "QComboBox QAbstractItemView{background:#FFFFFF;border:1px solid #D1D5DB;"
+            "selection-background-color:#DBEAFE;selection-color:#1E3A8A;outline:0;}"
+            "QComboBox QAbstractItemView::item{padding:6px 10px;min-height:22px;}"
         )
         fm2 = self.cmb_route.fontMetrics()
         maxw2 = max(fm2.horizontalAdvance(self.cmb_route.itemText(i)) for i in range(self.cmb_route.count()))
@@ -834,7 +862,7 @@ class MainWindow(QMainWindow):
             if not tls and str(n.get("protocol") or "").lower() in ("vless", "trojan", "vmess"):
                 tls = "-"
             vals = [
-                str(shown + 1),
+                "",  # 稍后按显示顺序重编号
                 str(n.get("protocol") or "").upper(),
                 str(n.get("name") or ""),
                 str(n.get("address") or ""),
@@ -855,7 +883,30 @@ class MainWindow(QMainWindow):
             self.table.item(row, 0).setData(Qt.UserRole, eng.node_key(n))
             shown += 1
         self.table.setSortingEnabled(True)
+        self._renumber_rows()
+        try:
+            self.table.horizontalHeader().sortIndicatorChanged.disconnect()
+        except Exception:
+            pass
+        self.table.horizontalHeader().sortIndicatorChanged.connect(lambda *_: self._renumber_rows())
         self.sb_count.setText(f"节点: {len(self.nodes)}（显示 {shown}）")
+
+    def _renumber_rows(self):
+        """排序后序号始终按当前可见顺序 1..n"""
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is None:
+                item = QTableWidgetItem()
+                key = None
+                # 尝试保留 UserRole
+                self.table.setItem(row, 0, item)
+            else:
+                key = item.data(Qt.UserRole)
+            # 用 proxy 映射：QTableWidget 排序会移动 items，row 即当前显示序
+            item.setText(str(row + 1))
+            item.setTextAlignment(Qt.AlignCenter)
+            if key is not None:
+                item.setData(Qt.UserRole, key)
 
     def _autofit_columns(self):
         self.table.resizeColumnsToContents()
@@ -946,7 +997,20 @@ class MainWindow(QMainWindow):
         self._ui_log(f"更新订阅（{'全部' if all_subs else '当前'}，{'经代理' if via_proxy else '直连'}）— 框架占位，请用加载/导入")
 
     def _on_group_settings(self):
-        self._ui_log("订阅分组设置后续完善；当前可用第二排分组标签切换")
+        menu = QMenu(self)
+        menu.addAction("从 URL 加载订阅…", self._prompt_load_url)
+        menu.addAction("导入本地文件…", self._on_import_local)
+        menu.addSeparator()
+        menu.addAction("添加分组", self._on_add_group)
+        # 在编辑按钮下方弹出
+        menu.exec(self.btn_edit_grp.mapToGlobal(self.btn_edit_grp.rect().bottomLeft()))
+
+    def _on_add_grp_menu(self):
+        menu = QMenu(self)
+        menu.addAction("添加分组", self._on_add_group)
+        menu.addAction("从 URL 加载订阅…", self._prompt_load_url)
+        menu.addAction("导入本地文件…", self._on_import_local)
+        menu.exec(self.btn_add_grp.mapToGlobal(self.btn_add_grp.rect().bottomLeft()))
 
     def _on_add_group(self):
         from PySide6.QtWidgets import QInputDialog
@@ -980,6 +1044,40 @@ class MainWindow(QMainWindow):
 
     def _restart_as_admin(self):
         self._ui_log("请右键以管理员身份运行 Orbit（自动提权后续接入）", "WARN")
+
+    def _on_sysproxy_changed(self, idx: int):
+        """0清除 1自动配置系统代理 2PAC 3不改变 — 对标 v2rayN"""
+        text = self.cmb_sysproxy.currentText()
+        if "清除" in text:
+            if self.running:
+                self._on_stop()
+            else:
+                try:
+                    eng.set_windows_proxy(False, self.socks_port, self.http_port)
+                except Exception:
+                    pass
+            self._ui_log("已清除系统代理，代理已停止")
+        elif "自动配置" in text or "系统代理" == text:
+            if not self.running:
+                node = self._selected_node() or self.current_node
+                if not node:
+                    self._ui_log("请先选择节点再设置系统代理", "WARN")
+                    # 回退到清除以免误导
+                    self.cmb_sysproxy.blockSignals(True)
+                    self.cmb_sysproxy.setCurrentIndex(0)
+                    self.cmb_sysproxy.blockSignals(False)
+                    return
+                self._on_start()
+            else:
+                try:
+                    eng.set_windows_proxy(True, self.socks_port, self.http_port)
+                    self._ui_log("系统代理已设置")
+                except Exception as e:
+                    self._ui_log(f"设置系统代理失败: {e}", "ERROR")
+        elif "PAC" in text:
+            self._ui_log("PAC 模式后续接入", "WARN")
+        else:
+            self._ui_log("不改变系统代理")
 
     def _on_restart_core(self):
         if self.running:
@@ -1100,6 +1198,14 @@ class MainWindow(QMainWindow):
                 self.set_icon_state("tun")
             else:
                 self.set_icon_state("connected")
+            # 按系统代理下拉应用
+            mode = self.cmb_sysproxy.currentText()
+            if "自动配置" in mode or "系统代理" in mode:
+                try:
+                    eng.set_windows_proxy(True, self.socks_port, self.http_port)
+                    self._ui_log("系统代理已设置")
+                except Exception as e:
+                    self._ui_log(f"系统代理设置失败: {e}", "ERROR")
             self._ui_log(msg)
         else:
             self.set_icon_state("warning")
