@@ -193,6 +193,60 @@ class IconAnimator:
 
 
 
+
+def _make_tool_icon(kind: str, size: int = 18, color="#FFFFFF") -> QIcon:
+    """绘制与 v2rayN 接近的矢量小图标：pencil / plus / fit / bolt / refresh"""
+    from PySide6.QtGui import QPainter, QPen, QBrush, QPainterPath, QPixmap
+    from PySide6.QtCore import QPointF, QRectF
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color))
+    pen.setWidthF(1.8)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    s = float(size)
+    if kind == "pencil":
+        # 斜向铅笔
+        p.drawLine(QPointF(s*0.28, s*0.72), QPointF(s*0.72, s*0.28))
+        p.drawLine(QPointF(s*0.72, s*0.28), QPointF(s*0.80, s*0.20))
+        p.drawLine(QPointF(s*0.28, s*0.72), QPointF(s*0.22, s*0.82))
+        p.drawLine(QPointF(s*0.22, s*0.82), QPointF(s*0.32, s*0.78))
+    elif kind == "plus":
+        p.drawLine(QPointF(s*0.5, s*0.22), QPointF(s*0.5, s*0.78))
+        p.drawLine(QPointF(s*0.22, s*0.5), QPointF(s*0.78, s*0.5))
+    elif kind == "fit":
+        # 左右双向箭头（自动列宽）
+        p.drawLine(QPointF(s*0.18, s*0.5), QPointF(s*0.82, s*0.5))
+        p.drawLine(QPointF(s*0.18, s*0.5), QPointF(s*0.32, s*0.36))
+        p.drawLine(QPointF(s*0.18, s*0.5), QPointF(s*0.32, s*0.64))
+        p.drawLine(QPointF(s*0.82, s*0.5), QPointF(s*0.68, s*0.36))
+        p.drawLine(QPointF(s*0.82, s*0.5), QPointF(s*0.68, s*0.64))
+    elif kind == "bolt":
+        path = QPainterPath()
+        path.moveTo(s*0.55, s*0.12)
+        path.lineTo(s*0.28, s*0.52)
+        path.lineTo(s*0.48, s*0.52)
+        path.lineTo(s*0.42, s*0.88)
+        path.lineTo(s*0.72, s*0.42)
+        path.lineTo(s*0.52, s*0.42)
+        path.closeSubpath()
+        p.setBrush(QBrush(QColor(color)))
+        p.setPen(Qt.NoPen)
+        p.drawPath(path)
+    elif kind == "refresh":
+        # 圆形箭头
+        rect = QRectF(s*0.18, s*0.18, s*0.64, s*0.64)
+        p.drawArc(rect, 40*16, 280*16)
+        p.drawLine(QPointF(s*0.72, s*0.22), QPointF(s*0.72, s*0.40))
+        p.drawLine(QPointF(s*0.72, s*0.22), QPointF(s*0.55, s*0.28))
+    p.end()
+    return QIcon(pm)
+
+
 class MainWindow(QMainWindow):
     """Orbit UI — 对标 v2rayN 布局（框架优先）"""
 
@@ -330,14 +384,15 @@ class MainWindow(QMainWindow):
         for label in ("主题", "颜色", "字体大小", "语言（需重启）  简体中文"):
             m_more.addAction(label, lambda: self._ui_log("外观选项后续接入"))
 
-    def _circle_btn(self, text: str, tip: str):
-        b = QPushButton(text)
+    def _circle_btn(self, kind: str, tip: str):
+        b = QPushButton()
         b.setFixedSize(36, 36)
+        b.setIcon(_make_tool_icon(kind, 18, "#FFFFFF"))
+        b.setIconSize(QSize(18, 18))
         b.setToolTip(tip)
         b.setCursor(Qt.PointingHandCursor)
         b.setStyleSheet(
-            "QPushButton{border-radius:18px;background:#3B82F6;color:white;border:none;"
-            "font-size:15px;font-weight:600;}"
+            "QPushButton{border-radius:18px;background:#3B82F6;border:none;}"
             "QPushButton:hover{background:#2563EB;}"
             "QPushButton:pressed{background:#1D4ED8;}"
         )
@@ -354,8 +409,8 @@ class MainWindow(QMainWindow):
         self._grp_bar.setSpacing(6)
         lay.addLayout(self._grp_bar)
 
-        self.btn_edit_grp = self._circle_btn("✎", "编辑订阅分组")
-        self.btn_add_grp = self._circle_btn("＋", "添加订阅分组")
+        self.btn_edit_grp = self._circle_btn("pencil", "编辑订阅分组")
+        self.btn_add_grp = self._circle_btn("plus", "添加订阅分组")
         self.btn_edit_grp.clicked.connect(self._on_group_settings)
         self.btn_add_grp.clicked.connect(self._on_add_group)
         lay.addWidget(self.btn_edit_grp)
@@ -373,9 +428,9 @@ class MainWindow(QMainWindow):
         self.ed_search.returnPressed.connect(self._on_search)
         lay.addWidget(self.ed_search, 1)
 
-        self.btn_colfit = self._circle_btn("⇔", "自动调整列宽")
-        self.btn_latency = self._circle_btn("⚡", "一键测速真连接延迟")
-        self.btn_speed = self._circle_btn("↻", "一键多线程测速延迟和速度 (Ctrl+E)")
+        self.btn_colfit = self._circle_btn("fit", "自动调整列宽")
+        self.btn_latency = self._circle_btn("bolt", "一键测速真连接延迟")
+        self.btn_speed = self._circle_btn("refresh", "一键多线程测速延迟和速度 (Ctrl+E)")
         self.btn_colfit.clicked.connect(self._autofit_columns)
         self.btn_latency.clicked.connect(self._on_ping)
         self.btn_speed.clicked.connect(self._on_ping)
@@ -434,12 +489,14 @@ class MainWindow(QMainWindow):
             "QTableWidget::item:selected{background:#3B82F6;color:white;}"
         )
         hdr = self.table.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(2, QHeaderView.Stretch)
-        hdr.setSectionResizeMode(3, QHeaderView.Stretch)
-        for i in (4, 5, 6, 7, 8, 9):
-            hdr.setSectionResizeMode(i, QHeaderView.ResizeToContents)
+        hdr.setSectionsMovable(True)
+        hdr.setStretchLastSection(False)
+        for i in range(self.table.columnCount()):
+            hdr.setSectionResizeMode(i, QHeaderView.Interactive)
+        # 初始合理宽度，之后用户可拖拽
+        widths = [40, 72, 180, 160, 64, 80, 64, 100, 80, 90]
+        for i, w in enumerate(widths):
+            self.table.setColumnWidth(i, w)
         self.table.setSortingEnabled(True)
         self.table.doubleClicked.connect(lambda *_: self._on_start())
         lay.addWidget(self.table)
@@ -454,14 +511,14 @@ class MainWindow(QMainWindow):
         return wrap
 
     def _build_footer(self) -> QWidget:
-        """底栏对标 v2rayN：左端口两行 + TUN + 系统代理 + 路由；右节点与流量两行"""
+        """底栏对标 v2rayN：紧凑控件宽度 + 节点信息居中偏左"""
         foot = QWidget()
         foot.setStyleSheet("background:#F3F4F6;border-top:1px solid #E5E7EB;")
         grid = QHBoxLayout(foot)
-        grid.setContentsMargins(12, 8, 12, 8)
-        grid.setSpacing(14)
+        grid.setContentsMargins(10, 6, 10, 6)
+        grid.setSpacing(10)
 
-        left = QVBoxLayout(); left.setSpacing(2)
+        left = QVBoxLayout(); left.setSpacing(1)
         self.sb_ports = QLabel("本地:[mixed:10808]")
         self.sb_lan = QLabel("局域网:[mixed:10808]")
         for lb in (self.sb_ports, self.sb_lan):
@@ -470,60 +527,84 @@ class MainWindow(QMainWindow):
         left.addWidget(self.sb_lan)
         grid.addLayout(left)
 
-        tun_box = QHBoxLayout()
+        # TUN 开关：文案 + 可点切换（样式接近 v2rayN 滑动开关）
+        tun_wrap = QWidget()
+        tun_l = QHBoxLayout(tun_wrap)
+        tun_l.setContentsMargins(0, 0, 0, 0)
+        tun_l.setSpacing(6)
         tun_lab = QLabel("启用 Tun")
         tun_lab.setStyleSheet("font-size:12px;color:#4B5563;")
-        tun_box.addWidget(tun_lab)
         self.chk_tun = QCheckBox()
+        self.chk_tun.setText("")
+        self.chk_tun.setFixedSize(46, 24)
         self.chk_tun.setStyleSheet(
             "QCheckBox::indicator{width:42px;height:22px;border-radius:11px;}"
-            "QCheckBox::indicator:unchecked{background:#D1D5DB;}"
-            "QCheckBox::indicator:checked{background:#3B82F6;}"
+            "QCheckBox::indicator:unchecked{background:#D1D5DB;border:1px solid #C4C9D0;}"
+            "QCheckBox::indicator:checked{background:#3B82F6;border:1px solid #2563EB;}"
         )
-        tun_box.addWidget(self.chk_tun)
-        grid.addLayout(tun_box)
+        tun_l.addWidget(tun_lab)
+        tun_l.addWidget(self.chk_tun)
+        grid.addWidget(tun_wrap)
 
-        sp = QVBoxLayout(); sp.setSpacing(2)
-        sp.addWidget(QLabel("系统代理"))
+        sp = QVBoxLayout(); sp.setSpacing(1)
+        sp_lab = QLabel("系统代理")
+        sp_lab.setStyleSheet("font-size:11px;color:#6B7280;")
+        sp.addWidget(sp_lab)
         self.cmb_sysproxy = QComboBox()
         self.cmb_sysproxy.addItems(["清除系统代理", "自动配置系统代理", "PAC 模式", "不改变系统代理"])
+        self.cmb_sysproxy.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.cmb_sysproxy.setStyleSheet(
-            "QComboBox{padding:3px 8px;border:1px solid #D1D5DB;border-radius:4px;background:white;min-width:128px;}"
+            "QComboBox{padding:2px 6px;border:1px solid #D1D5DB;border-radius:4px;background:white;}"
         )
+        # 按最长项收窄
+        fm = self.cmb_sysproxy.fontMetrics()
+        maxw = max(fm.horizontalAdvance(self.cmb_sysproxy.itemText(i)) for i in range(self.cmb_sysproxy.count()))
+        self.cmb_sysproxy.setFixedWidth(maxw + 36)
         sp.addWidget(self.cmb_sysproxy)
         grid.addLayout(sp)
 
-        rt = QVBoxLayout(); rt.setSpacing(2)
-        rt.addWidget(QLabel("路由"))
+        rt = QVBoxLayout(); rt.setSpacing(1)
+        rt_lab = QLabel("路由")
+        rt_lab.setStyleSheet("font-size:11px;color:#6B7280;")
+        rt.addWidget(rt_lab)
         self.cmb_route = QComboBox()
         self.cmb_route.addItems(["全局", "白名单", "黑名单", "绕过大陆(Whitelist)"])
         self.cmb_route.setCurrentIndex(3)
+        self.cmb_route.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.cmb_route.setStyleSheet(
-            "QComboBox{padding:3px 8px;border:1px solid #D1D5DB;border-radius:4px;background:white;min-width:150px;}"
+            "QComboBox{padding:2px 6px;border:1px solid #D1D5DB;border-radius:4px;background:white;}"
         )
+        fm2 = self.cmb_route.fontMetrics()
+        maxw2 = max(fm2.horizontalAdvance(self.cmb_route.itemText(i)) for i in range(self.cmb_route.count()))
+        self.cmb_route.setFixedWidth(maxw2 + 36)
         rt.addWidget(self.cmb_route)
         grid.addLayout(rt)
 
-        grid.addStretch(1)
-
-        mid = QVBoxLayout(); mid.setSpacing(2)
+        # 节点信息：紧跟路由之后，不推到最右
+        mid = QVBoxLayout(); mid.setSpacing(1)
         self.sb_node = QLabel("当前节点: 无")
+        self.sb_node.setStyleSheet("font-size:12px;")
+        self.sb_node.setMinimumWidth(180)
+        self.sb_node.setMaximumWidth(360)
         self.sb_latency = QLabel("延迟: -")
         self.lbl_status = QLabel("未运行")
-        self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
+        self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;font-size:12px;")
         mid.addWidget(self.sb_node)
         rowm = QHBoxLayout()
         rowm.addWidget(self.lbl_status)
-        rowm.addSpacing(8)
+        rowm.addSpacing(6)
         rowm.addWidget(self.sb_latency)
+        rowm.addStretch(1)
         mid.addLayout(rowm)
-        grid.addLayout(mid)
+        grid.addLayout(mid, 1)
 
-        traf = QVBoxLayout(); traf.setSpacing(2)
+        traf = QVBoxLayout(); traf.setSpacing(1)
         self.sb_proxy_traf = QLabel("proxy : 0.0 B/s↑ | 0.0 B/s↓")
         self.sb_direct_traf = QLabel("direct : 0.0 B/s↑ | 0.0 B/s↓")
         self.sb_proxy_traf.setAlignment(Qt.AlignRight)
         self.sb_direct_traf.setAlignment(Qt.AlignRight)
+        self.sb_proxy_traf.setStyleSheet("font-size:12px;")
+        self.sb_direct_traf.setStyleSheet("font-size:12px;")
         traf.addWidget(self.sb_proxy_traf)
         traf.addWidget(self.sb_direct_traf)
         grid.addLayout(traf)

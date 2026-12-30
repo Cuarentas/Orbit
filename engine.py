@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.4"
+APP_VERSION = "0.1.5"
 APP_NAME = "Orbit"
 
 def get_base_dir() -> Path:
@@ -444,7 +444,7 @@ def parse_local_file(path: str):
     p = Path(path)
     text = p.read_text(encoding="utf-8", errors="ignore")
     name = p.stem
-    nodes = parse_share_links(text)
+    nodes = parse_nodes_any(text)
     for n in nodes:
         n.setdefault("_group", f"本地:{name}")
     # try yaml clash
@@ -469,7 +469,7 @@ def fetch_subscription(url: str):
             text = dec.decode("utf-8", errors="ignore")
     except Exception:
         pass
-    nodes = parse_share_links(text)
+    nodes = parse_nodes_any(text)
     for n in nodes:
         n.setdefault("_group", "在线订阅")
     if not nodes and ("proxies:" in text or "proxy-groups:" in text):
@@ -478,26 +478,8 @@ def fetch_subscription(url: str):
 
 
 def parse_share_links(text: str):
-    nodes = []
-    for line in (text or "").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        n = None
-        try:
-            if line.startswith("vmess://"):
-                n = parse_vmess(line)
-            elif line.startswith("vless://"):
-                n = parse_vless(line)
-            elif line.startswith("trojan://"):
-                n = parse_trojan(line)
-            elif line.startswith("ss://"):
-                n = parse_ss(line)
-        except Exception:
-            n = None
-        if n:
-            nodes.append(n)
-    return nodes
+    """兼容入口：统一走 parse_nodes_any（URI + base64 订阅 + 简易 Clash）"""
+    return parse_nodes_any(text or "")
 
 
 def ping_node(node: dict, timeout: float = 3.0) -> int:
