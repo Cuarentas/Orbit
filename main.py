@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 import re
 import engine as eng
+import dialogs
 
 # ─────────────── workers ───────────────
 
@@ -396,14 +397,14 @@ class MainWindow(QMainWindow):
         m_cfg.addAction("扫描屏幕上的二维码\tCtrl+S", lambda: self._ui_log("扫码功能后续接入", "WARN"))
         m_cfg.addAction("扫描图片中的二维码", lambda: self._ui_log("扫码功能后续接入", "WARN"))
         m_cfg.addSeparator()
-        m_cfg.addAction("添加自定义配置", lambda: self._ui_log("自定义配置后续接入"))
-        m_cfg.addAction("添加策略组", lambda: self._ui_log("策略组后续接入"))
-        m_cfg.addAction("添加链式代理", lambda: self._ui_log("链式代理后续接入"))
-        m_cfg.addAction("添加自定义出站", lambda: self._ui_log("自定义出站后续接入"))
+        m_cfg.addAction("添加自定义配置", self._dlg_custom_config)
+        m_cfg.addAction("添加策略组", self._dlg_policy)
+        m_cfg.addAction("添加链式代理", self._dlg_chain)
+        m_cfg.addAction("添加自定义出站", self._dlg_outbound)
         m_cfg.addSeparator()
         for proto in ("VMess", "VLESS", "Shadowsocks", "Trojan", "Hysteria2",
-                      "WireGuard", "MASQUE", "SOCKS", "HTTP", "TUIC", "Anytls"):
-            m_cfg.addAction(f"添加 [{proto}]", lambda p=proto: self._ui_log(f"添加 {p} 节点编辑器后续接入"))
+                      "WireGuard", "MASQUE", "SOCKS", "HTTP", "TUIC", "Anytls", "Naive"):
+            m_cfg.addAction(f"添加 [{proto}]", lambda checked=False, p=proto: self._dlg_proto(p))
         # 导入：拖放文件到节点表；启停：底栏系统代理 / 托盘
 
         m_sub = mb.addMenu("⧉  订阅分组")
@@ -1113,6 +1114,57 @@ class MainWindow(QMainWindow):
             self._ui_log("PAC 模式后续接入", "WARN")
         else:
             self._ui_log("不改变系统代理")
+
+
+    def _add_node_from_dialog(self, data: dict):
+        if not data:
+            return
+        data.setdefault("group", self._active_group if self._active_group != "所有" else "单节点:手动")
+        data.setdefault("latency", -1)
+        data.setdefault("speed", "")
+        # 去重：同协议+地址+端口+name
+        key = (data.get("protocol"), data.get("address"), data.get("port"), data.get("name"))
+        for n in self.nodes:
+            if (n.get("protocol"), n.get("address"), n.get("port"), n.get("name")) == key:
+                self._ui_log(f"节点已存在: {data.get('name')}", "WARN")
+                return
+        self.nodes.append(data)
+        if data.get("group") and data["group"] not in self.groups:
+            self.groups.append(data["group"])
+            self._rebuild_group_chips()
+        self._refresh_table()
+        self._save_state()
+        self._ui_log(f"已添加节点: {data.get('name')} [{data.get('protocol')}]")
+
+    def _dlg_proto(self, proto: str):
+        cls = dialogs.PROTO_DIALOGS.get(proto)
+        if not cls:
+            self._ui_log(f"未支持协议: {proto}", "WARN")
+            return
+        dlg = cls(self)
+        dlg.saved.connect(self._add_node_from_dialog)
+        dlg.exec()
+
+    def _dlg_custom_config(self):
+        dlg = dialogs.CustomConfigDialog(self)
+        dlg.saved.connect(self._add_node_from_dialog)
+        dlg.exec()
+
+    def _dlg_policy(self):
+        dlg = dialogs.PolicyGroupDialog(self, groups=list(self.groups or []))
+        dlg.saved.connect(self._add_node_from_dialog)
+        dlg.exec()
+
+    def _dlg_chain(self):
+        dlg = dialogs.ChainProxyDialog(self, nodes=list(self.nodes or []))
+        dlg.saved.connect(self._add_node_from_dialog)
+        dlg.exec()
+
+    def _dlg_outbound(self):
+        dlg = dialogs.CustomOutboundDialog(self)
+        dlg.saved.connect(self._add_node_from_dialog)
+        dlg.exec()
+
 
     def _on_restart_core(self):
         if self.running:
