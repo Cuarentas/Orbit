@@ -1,0 +1,82 @@
+name: Cleanup Workflow Runs
+
+# 清理 Actions 运行记录（含本清理任务自身的历史）
+on:
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: '每个工作流保留最近多少条（建议 2～5）'
+        required: true
+        default: '2'
+        type: string
+  schedule:
+    - cron: '0 4 * * 1'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete old workflow runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: ${{ github.event.inputs.keep || '2' }}
+          REPO: ${{ github.repository }}
+          THIS_RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          KEEP_N="$(echo "${KEEP}" | tr -cd '0-9')"
+          if [ -z "${KEEP_N}" ] || [ "${KEEP_N}" -lt 1 ]; then
+            KEEP_N=2
+          fi
+          echo "每个工作流保留最近 ${KEEP_N} 条（当前运行 ${THIS_RUN} 不会被删）"
+
+          mapfile -t WORKFLOWS < <(gh api "repos/${REPO}/actions/workflows" --paginate \
+            -q '.workflows[] | select(.state=="active") | "\(.id)\t\(.name)"')
+
+          for line in "${WORKFLOWS[@]}"; do
+            wf_id="${line%%$'\t'*}"
+            wf_name="${line#*$'\t'}"
+            echo "======== ${wf_name} (id=${wf_id}) ========"
+
+            # 多页拉取，最多 300 条
+            mapfile -t RUN_IDS < <(
+              for page in 1 2 3; do
+                gh api "repos/${REPO}/actions/workflows/${wf_id}/runs?per_page=100&page=${page}" \
+                  -q '.workflow_runs[] | .id' 2>/dev/null || true
+              done | head -n 300
+            )
+
+            total=${#RUN_IDS[@]}
+            echo "记录数：${total}"
+            if [ "${total}" -le "${KEEP_N}" ]; then
+              echo "无需清理"
+              continue
+            fi
+
+            idx=0
+            deleted=0
+            for run_id in "${RUN_IDS[@]}"; do
+              idx=$((idx + 1))
+              if [ "${idx}" -le "${KEEP_N}" ]; then
+                echo "[保留] #${idx} ${run_id}"
+                continue
+              fi
+              if [ "${run_id}" = "${THIS_RUN}" ]; then
+                echo "[跳过当前] ${run_id}"
+                continue
+              fi
+              if gh api -X DELETE "repos/${REPO}/actions/runs/${run_id}" 2>/dev/null; then
+                echo "[删除] #${idx} ${run_id}"
+                deleted=$((deleted + 1))
+              else
+                echo "[跳过] ${run_id}（运行中或无权限）"
+              fi
+              sleep 0.12
+            done
+            echo "已删除 ${deleted} 条"
+          done
+          echo "全部完成。页面可能需刷新几秒后更新。"
