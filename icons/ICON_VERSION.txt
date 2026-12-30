@@ -1,0 +1,4 @@
+star-medal-v3-star-rotate-only
+fixed: outer ring + inner circle
+rotates: star + arcs
+warning: rotate + flash
