@@ -194,37 +194,38 @@ class IconAnimator:
 
 
 
+
 def _make_tool_icon(kind: str, size: int = 18, color="#FFFFFF") -> QIcon:
-    """绘制与 v2rayN 接近的矢量小图标：pencil / plus / fit / bolt / refresh"""
-    from PySide6.QtGui import QPainter, QPen, QBrush, QPainterPath, QPixmap
+    from PySide6.QtGui import QPainter, QPen, QBrush, QPainterPath, QPixmap, QFont
     from PySide6.QtCore import QPointF, QRectF
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
     pen = QPen(QColor(color))
-    pen.setWidthF(1.8)
+    pen.setWidthF(1.7)
     pen.setCapStyle(Qt.RoundCap)
     pen.setJoinStyle(Qt.RoundJoin)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
     s = float(size)
     if kind == "pencil":
-        # 斜向铅笔
         p.drawLine(QPointF(s*0.28, s*0.72), QPointF(s*0.72, s*0.28))
         p.drawLine(QPointF(s*0.72, s*0.28), QPointF(s*0.80, s*0.20))
-        p.drawLine(QPointF(s*0.28, s*0.72), QPointF(s*0.22, s*0.82))
-        p.drawLine(QPointF(s*0.22, s*0.82), QPointF(s*0.32, s*0.78))
+        p.drawLine(QPointF(s*0.28, s*0.72), QPointF(s*0.20, s*0.84))
+        p.drawLine(QPointF(s*0.20, s*0.84), QPointF(s*0.34, s*0.78))
     elif kind == "plus":
         p.drawLine(QPointF(s*0.5, s*0.22), QPointF(s*0.5, s*0.78))
         p.drawLine(QPointF(s*0.22, s*0.5), QPointF(s*0.78, s*0.5))
     elif kind == "fit":
-        # 左右双向箭头（自动列宽）
-        p.drawLine(QPointF(s*0.18, s*0.5), QPointF(s*0.82, s*0.5))
-        p.drawLine(QPointF(s*0.18, s*0.5), QPointF(s*0.32, s*0.36))
-        p.drawLine(QPointF(s*0.18, s*0.5), QPointF(s*0.32, s*0.64))
-        p.drawLine(QPointF(s*0.82, s*0.5), QPointF(s*0.68, s*0.36))
-        p.drawLine(QPointF(s*0.82, s*0.5), QPointF(s*0.68, s*0.64))
+        # ↹ 风格：左右箭头 + 中间竖线
+        p.drawLine(QPointF(s*0.12, s*0.5), QPointF(s*0.40, s*0.5))
+        p.drawLine(QPointF(s*0.12, s*0.5), QPointF(s*0.22, s*0.38))
+        p.drawLine(QPointF(s*0.12, s*0.5), QPointF(s*0.22, s*0.62))
+        p.drawLine(QPointF(s*0.88, s*0.5), QPointF(s*0.60, s*0.5))
+        p.drawLine(QPointF(s*0.88, s*0.5), QPointF(s*0.78, s*0.38))
+        p.drawLine(QPointF(s*0.88, s*0.5), QPointF(s*0.78, s*0.62))
+        p.drawLine(QPointF(s*0.50, s*0.28), QPointF(s*0.50, s*0.72))
     elif kind == "bolt":
         path = QPainterPath()
         path.moveTo(s*0.55, s*0.12)
@@ -237,12 +238,14 @@ def _make_tool_icon(kind: str, size: int = 18, color="#FFFFFF") -> QIcon:
         p.setBrush(QBrush(QColor(color)))
         p.setPen(Qt.NoPen)
         p.drawPath(path)
-    elif kind == "refresh":
-        # 圆形箭头
-        rect = QRectF(s*0.18, s*0.18, s*0.64, s*0.64)
-        p.drawArc(rect, 40*16, 280*16)
-        p.drawLine(QPointF(s*0.72, s*0.22), QPointF(s*0.72, s*0.40))
-        p.drawLine(QPointF(s*0.72, s*0.22), QPointF(s*0.55, s*0.28))
+    elif kind == "gauge" or kind == "refresh":
+        # 小仪表盘
+        rect = QRectF(s*0.14, s*0.18, s*0.72, s*0.72)
+        p.drawArc(rect, 20*16, 140*16)
+        # 指针
+        p.drawLine(QPointF(s*0.5, s*0.55), QPointF(s*0.72, s*0.32))
+        p.setBrush(QBrush(QColor(color)))
+        p.drawEllipse(QPointF(s*0.5, s*0.55), 1.8, 1.8)
     p.end()
     return QIcon(pm)
 
@@ -311,6 +314,7 @@ class MainWindow(QMainWindow):
 
         self.resize(1100, 720)
         self.setMinimumSize(920, 560)
+        self.setStyleSheet("QMainWindow{background:#F3F4F6;}")
 
         # 启动/停止不在顶栏占位，走菜单与托盘（对标 v2rayN）
         self.btn_start = QPushButton(); self.btn_start.hide()
@@ -344,10 +348,7 @@ class MainWindow(QMainWindow):
         for proto in ("VMess", "VLESS", "Shadowsocks", "Trojan", "Hysteria2",
                       "WireGuard", "MASQUE", "SOCKS", "HTTP", "TUIC", "Anytls"):
             m_cfg.addAction(f"添加 [{proto}]", lambda p=proto: self._ui_log(f"添加 {p} 节点编辑器后续接入"))
-        m_cfg.addSeparator()
-        m_cfg.addAction("导入本地文件…", self._on_import_local)
-        m_cfg.addAction("启动代理", self._on_start)
-        m_cfg.addAction("停止代理", self._on_stop)
+        # 导入：拖放文件到节点表；启停：底栏系统代理 / 托盘
 
         m_sub = mb.addMenu("⧉  订阅分组")
         m_sub.addAction("订阅分组设置", self._on_group_settings)
@@ -392,9 +393,9 @@ class MainWindow(QMainWindow):
         b.setToolTip(tip)
         b.setCursor(Qt.PointingHandCursor)
         b.setStyleSheet(
-            "QPushButton{border-radius:18px;background:#3B82F6;border:none;}"
-            "QPushButton:hover{background:#2563EB;}"
-            "QPushButton:pressed{background:#1D4ED8;}"
+            "QPushButton{border-radius:18px;background:#60A5FA;border:none;}"
+            "QPushButton:hover{background:#3B82F6;}"
+            "QPushButton:pressed{background:#2563EB;}"
         )
         return b
 
@@ -419,7 +420,8 @@ class MainWindow(QMainWindow):
         self.ed_search = QLineEdit()
         self.ed_search.setPlaceholderText("过滤器，按回车执行")
         self.ed_search.setClearButtonEnabled(True)
-        self.ed_search.setMinimumWidth(180)
+        self.ed_search.setMinimumWidth(160)
+        self.ed_search.setMaximumWidth(320)
         self.ed_search.setStyleSheet(
             "QLineEdit{padding:7px 14px;border:1px solid #D1D5DB;border-radius:18px;"
             "background:white;min-height:20px;}"
@@ -430,7 +432,7 @@ class MainWindow(QMainWindow):
 
         self.btn_colfit = self._circle_btn("fit", "自动调整列宽")
         self.btn_latency = self._circle_btn("bolt", "一键测速真连接延迟")
-        self.btn_speed = self._circle_btn("refresh", "一键多线程测速延迟和速度 (Ctrl+E)")
+        self.btn_speed = self._circle_btn("gauge", "一键多线程测速延迟和速度 (Ctrl+E)")
         self.btn_colfit.clicked.connect(self._autofit_columns)
         self.btn_latency.clicked.connect(self._on_ping)
         self.btn_speed.clicked.connect(self._on_ping)
@@ -454,7 +456,7 @@ class MainWindow(QMainWindow):
             btn.setChecked(name == self._active_group)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setStyleSheet(
-                "QPushButton{padding:6px 14px;border-radius:16px;border:1px solid #D1D5DB;"
+                "QPushButton{padding:6px 16px;border-radius:18px;border:1px solid #D1D5DB;"
                 "background:#FFFFFF;color:#374151;}"
                 "QPushButton:checked{background:#DBEAFE;color:#1D4ED8;border-color:#93C5FD;font-weight:600;}"
                 "QPushButton:hover{background:#F3F4F6;}"
@@ -481,11 +483,11 @@ class MainWindow(QMainWindow):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
-        self.table.setShowGrid(False)
+        self.table.setShowGrid(True)
         self.table.setStyleSheet(
-            "QTableWidget{border:none;background:#FFFFFF;alternate-background-color:#F9FAFB;}"
-            "QHeaderView::section{background:#F9FAFB;padding:9px 8px;border:none;"
-            "border-bottom:1px solid #E5E7EB;font-weight:600;color:#4B5563;}"
+            "QTableWidget{border:none;background:#FFFFFF;alternate-background-color:#F9FAFB;gridline-color:#E5E7EB;}"
+            "QHeaderView::section{background:#F9FAFB;padding:9px 8px;border:none;border-right:1px solid #E5E7EB;border-bottom:1px solid #E5E7EB;font-weight:600;color:#4B5563;}"
+            "QTableWidget::item{border-bottom:1px solid #EEF0F3;}"
             "QTableWidget::item:selected{background:#3B82F6;color:white;}"
         )
         hdr = self.table.horizontalHeader()
@@ -499,15 +501,24 @@ class MainWindow(QMainWindow):
             self.table.setColumnWidth(i, w)
         self.table.setSortingEnabled(True)
         self.table.doubleClicked.connect(lambda *_: self._on_start())
-        lay.addWidget(self.table)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumHeight(64)
+        self.log.setMinimumHeight(48)
         self.log.setStyleSheet(
             "QTextEdit{font-family:Consolas,'Microsoft YaHei UI';font-size:12px;"
-            "background:#FAFAFA;border-top:1px solid #E5E7EB;border:none;border-top:1px solid #E5E7EB;}"
+            "background:#FAFAFA;border:none;border-top:1px solid #E5E7EB;}"
         )
-        lay.addWidget(self.log)
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.table)
+        split.addWidget(self.log)
+        split.setStretchFactor(0, 5)
+        split.setStretchFactor(1, 1)
+        split.setSizes([480, 100])
+        split.setChildrenCollapsible(False)
+        lay.addWidget(split)
+        # 拖放导入
+        self.table.setAcceptDrops(True)
+        self.setAcceptDrops(True)
         return wrap
 
     def _build_footer(self) -> QWidget:
@@ -519,7 +530,7 @@ class MainWindow(QMainWindow):
         grid.setSpacing(10)
 
         left = QVBoxLayout(); left.setSpacing(1)
-        self.sb_ports = QLabel("本地:[mixed:10808]")
+        self.sb_ports = QLabel("本　地:[mixed:10808]")
         self.sb_lan = QLabel("局域网:[mixed:10808]")
         for lb in (self.sb_ports, self.sb_lan):
             lb.setStyleSheet("color:#4B5563;font-size:12px;")
@@ -538,9 +549,12 @@ class MainWindow(QMainWindow):
         self.chk_tun.setText("")
         self.chk_tun.setFixedSize(46, 24)
         self.chk_tun.setStyleSheet(
-            "QCheckBox::indicator{width:42px;height:22px;border-radius:11px;}"
-            "QCheckBox::indicator:unchecked{background:#D1D5DB;border:1px solid #C4C9D0;}"
-            "QCheckBox::indicator:checked{background:#3B82F6;border:1px solid #2563EB;}"
+            "QCheckBox::indicator{width:48px;height:26px;border-radius:13px;}"
+            "QCheckBox::indicator:unchecked{"
+            "  background:#CBD5E1;border:1px solid #94A3B8;"
+            "  image:none;}"
+            "QCheckBox::indicator:checked{"
+            "  background:#7C3AED;border:1px solid #6D28D9;}"
         )
         tun_l.addWidget(tun_lab)
         tun_l.addWidget(self.chk_tun)
@@ -586,14 +600,14 @@ class MainWindow(QMainWindow):
         self.sb_node.setStyleSheet("font-size:12px;")
         self.sb_node.setMinimumWidth(180)
         self.sb_node.setMaximumWidth(360)
-        self.sb_latency = QLabel("延迟: -")
         self.lbl_status = QLabel("未运行")
         self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;font-size:12px;")
         mid.addWidget(self.sb_node)
         rowm = QHBoxLayout()
-        rowm.addWidget(self.lbl_status)
-        rowm.addSpacing(6)
+        self.sb_latency = QLabel("延迟: - | 真连: -")
         rowm.addWidget(self.sb_latency)
+        rowm.addSpacing(8)
+        rowm.addWidget(self.lbl_status)
         rowm.addStretch(1)
         mid.addLayout(rowm)
         grid.addLayout(mid, 1)
@@ -665,6 +679,37 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         QApplication.instance().quit()
+
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        paths = []
+        for url in event.mimeData().urls():
+            p = url.toLocalFile()
+            if p:
+                paths.append(p)
+        if not paths:
+            return
+        total = 0
+        for path in paths:
+            try:
+                nodes = eng.parse_local_file(path)
+            except Exception as e:
+                self._ui_log(f"导入失败 {path}: {e}", "ERROR")
+                continue
+            if not nodes:
+                self._ui_log(f"未解析到节点: {path}", "WARN")
+                continue
+            self._merge_nodes(nodes)
+            total += len(nodes)
+            self._ui_log(f"拖入导入 {Path(path).name}: {len(nodes)} 节点")
+        if total:
+            self._ui_log(f"拖入完成，当前共 {len(self.nodes)} 节点")
 
     def closeEvent(self, event):
         if self.chk_tray.isChecked():
@@ -744,7 +789,7 @@ class MainWindow(QMainWindow):
         })
 
     def _apply_status(self):
-        self.sb_ports.setText(f"本地:[mixed:{self.socks_port}]")
+        self.sb_ports.setText(f"本　地:[mixed:{self.socks_port}]")
         self.sb_lan.setText(f"局域网:[mixed:{self.lan_port}]")
         if self.running:
             self.lbl_status.setText("运行中")
@@ -1010,7 +1055,7 @@ class MainWindow(QMainWindow):
             if best:
                 self.current_node = self._find_node_by_key(eng.node_key(best)) or best
                 self.sb_node.setText(f"当前节点: {best.get('name') or best.get('address')}")
-                self.sb_latency.setText(f"延迟: {best.get('latency')} ms")
+                self.sb_latency.setText(f"延迟: {best.get('latency')} ms | 真连: {best.get('latency')} ms")
                 self._ui_log(f"最低延迟: {best.get('name')} ({best.get('latency')}ms)")
 
         self._ping_worker.progress.connect(on_prog)
@@ -1030,7 +1075,7 @@ class MainWindow(QMainWindow):
         self.http_port = int(self.sp_http.value())
         self.sb_node.setText(f"当前节点: {node.get('name') or node.get('address')}")
         lat = node.get("latency")
-        self.sb_latency.setText(f"延迟: {lat} ms" if isinstance(lat, int) and lat >= 0 else "延迟: -")
+        self.sb_latency.setText(f"延迟: {lat} ms | 真连: {lat} ms" if isinstance(lat, int) and lat >= 0 else "延迟: - | 真连: -")
         self._ui_log(f"使用节点: [{node.get('protocol')}] {node.get('name')}")
         self.set_icon_state("connecting")
         if getattr(self, "btn_start", None):
