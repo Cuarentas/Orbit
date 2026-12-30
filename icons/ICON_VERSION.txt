@@ -1,4 +1,3 @@
-star-medal-v3-star-rotate-only
-fixed: outer ring + inner circle
-rotates: star + arcs
-warning: rotate + flash
+star-dynamic-v4
+fixed rings; rotating star+arcs
+warning: rotate+flash

@@ -28,6 +28,38 @@ def get_core_dir() -> Path:
     d.mkdir(parents=True, exist_ok=True)
     return d
 
+def get_log_dir() -> Path:
+    """独立日志目录：程序目录/logs/"""
+    d = get_base_dir() / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+def write_log(msg: str, level: str = "INFO") -> Path:
+    """追加写入 logs/orbit-YYYYMMDD.log，返回日志文件路径"""
+    from datetime import datetime
+    log_dir = get_log_dir()
+    fp = log_dir / f"orbit-{datetime.now().strftime('%Y%m%d')}.log"
+    line = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} [{level}] {msg}\n"
+    try:
+        with open(fp, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
+    return fp
+
+def write_core_log(name: str, text: str) -> Path:
+    """内核完整输出单独存 logs/core-*.log"""
+    from datetime import datetime
+    log_dir = get_log_dir()
+    fp = log_dir / f"core-{name}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
+    try:
+        fp.write_text(text or "", encoding="utf-8", errors="replace")
+        write_log(f"核心输出已写入 {fp.name}", "ERROR" if text else "INFO")
+    except Exception as e:
+        write_log(f"写核心日志失败: {e}", "ERROR")
+    return fp
+
+
 def settings_path() -> Path:
     return get_base_dir() / "orbit_orbit_settings.json"
 
@@ -406,3 +438,108 @@ def tcp_ping(host: str, port: int, timeout: float = 2.5) -> int:
             return int((time.perf_counter() - t0) * 1000)
     except Exception:
         return -1
+
+
+def parse_local_file(path: str):
+    p = Path(path)
+    text = p.read_text(encoding="utf-8", errors="ignore")
+    name = p.stem
+    nodes = parse_share_links(text)
+    for n in nodes:
+        n.setdefault("_group", f"本地:{name}")
+    # try yaml clash
+    if not nodes and p.suffix.lower() in (".yaml", ".yml"):
+        try:
+            nodes = parse_clash_yaml(text, group=f"本地:{name}")
+        except Exception:
+            pass
+    return nodes or []
+
+
+def fetch_subscription(url: str):
+    req = urllib.request.Request(url, headers={"User-Agent": "Orbit/0.1"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        raw = r.read()
+    text = raw.decode("utf-8", errors="ignore")
+    # base64 body?
+    try:
+        import base64
+        dec = base64.b64decode(text.strip() + "===")
+        if b"://" in dec or b"vmess" in dec:
+            text = dec.decode("utf-8", errors="ignore")
+    except Exception:
+        pass
+    nodes = parse_share_links(text)
+    for n in nodes:
+        n.setdefault("_group", "在线订阅")
+    if not nodes and ("proxies:" in text or "proxy-groups:" in text):
+        nodes = parse_clash_yaml(text, group="在线订阅")
+    return nodes or []
+
+
+def parse_share_links(text: str):
+    nodes = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        n = None
+        try:
+            if line.startswith("vmess://"):
+                n = parse_vmess(line)
+            elif line.startswith("vless://"):
+                n = parse_vless(line)
+            elif line.startswith("trojan://"):
+                n = parse_trojan(line)
+            elif line.startswith("ss://"):
+                n = parse_ss(line)
+        except Exception:
+            n = None
+        if n:
+            nodes.append(n)
+    return nodes
+
+
+def ping_node(node: dict, timeout: float = 3.0) -> int:
+    """TCP connect latency ms; -1 on fail"""
+    host = str(node.get("address") or "")
+    try:
+        port = int(node.get("port") or 0)
+    except Exception:
+        return -1
+    if not host or not port:
+        return -1
+    t0 = time.time()
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+        sock.close()
+        return int((time.time() - t0) * 1000)
+    except Exception:
+        return -1
+
+
+def parse_clash_yaml(text: str, group: str = "Clash"):
+    # minimal: extract name/type/server/port lines-ish — fallback empty if no yaml lib
+    nodes = []
+    try:
+        import yaml
+        data = yaml.safe_load(text)
+        for p in (data or {}).get("proxies") or []:
+            if not isinstance(p, dict):
+                continue
+            n = {
+                "name": p.get("name") or "",
+                "protocol": str(p.get("type") or "").lower(),
+                "address": p.get("server") or "",
+                "port": p.get("port") or 0,
+                "uuid": p.get("uuid") or p.get("password") or "",
+                "password": p.get("password") or "",
+                "network": p.get("network") or "tcp",
+                "_group": group,
+            }
+            if n["address"] and n["port"]:
+                nodes.append(n)
+    except Exception:
+        pass
+    return nodes
+

@@ -15,7 +15,7 @@ from PySide6.QtCore import Qt, QThread, Signal, QSize, QTimer
 from PySide6.QtGui import QAction, QFont, QIcon, QColor, QTextCharFormat, QTextCursor, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QSplitter, QToolBar, QLabel, QPushButton, QLineEdit, QComboBox, QTableWidget,
+    QSplitter, QToolBar, QToolButton, QLabel, QPushButton, QLineEdit, QComboBox, QTableWidget,
     QTableWidgetItem, QAbstractItemView, QHeaderView, QTextEdit, QScrollArea,
     QFrame, QFileDialog, QMessageBox, QStatusBar, QSizePolicy, QCheckBox,
     QSpinBox, QGroupBox, QFormLayout, QAbstractScrollArea, QSystemTrayIcon, QMenu,
@@ -56,8 +56,10 @@ class LatencyWorker(QThread):
         self.finished_all.emit()
 
 
+
+
 class StartWorker(QThread):
-    log = Signal(str, str)  # text, level info/warn/err
+    log = Signal(str, str)
     done = Signal(bool, str)
 
     def __init__(self, node: dict, socks: int, http: int, parent=None):
@@ -71,44 +73,60 @@ class StartWorker(QThread):
         try:
             exe = eng.find_core_exe("xray") or eng.find_core_exe("xray-core")
             if not exe:
-                self.done.emit(False, "未找到 core/xray.exe，请将 Xray 放入 core 目录")
+                msg = "未找到 core/xray.exe，请将 Xray 放入 core 目录"
+                try:
+                    eng.write_log(msg, "ERROR")
+                except Exception:
+                    pass
+                self.done.emit(False, msg)
                 return
             cfg = eng.build_xray_config(self.node, self.socks, self.http)
             cfg_path = eng.get_core_dir() / "config.json"
             cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
             self.log.emit("配置已生成", "info")
-            import subprocess
+            import subprocess, time
             self.proc = subprocess.Popen(
                 [str(exe), "run", "-c", str(cfg_path)],
                 cwd=str(eng.get_core_dir()),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            import time
-            time.sleep(0.6)
+            time.sleep(0.7)
             if self.proc.poll() is not None:
-                self.done.emit(False, "Xray 启动失败（进程已退出）")
+                out, _ = self.proc.communicate(timeout=3)
+                text = (out or b"").decode("utf-8", errors="replace")
+                try:
+                    eng.write_core_log("xray", text)
+                    eng.write_log("Xray 启动失败，详见 logs/core-*.log", "ERROR")
+                except Exception:
+                    pass
+                lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+                tail = " | ".join(lines[-3:]) if lines else "进程已退出"
+                self.done.emit(False, f"Xray 启动失败: {tail}")
                 return
-            msg = eng.set_windows_proxy(True, self.socks, self.http)
-            self.log.emit("系统代理：" + msg, "info")
+            try:
+                if hasattr(eng, "set_windows_proxy"):
+                    msg = eng.set_windows_proxy(True, self.socks, self.http)
+                    self.log.emit("系统代理：" + str(msg), "info")
+                elif hasattr(eng, "set_system_proxy"):
+                    eng.set_system_proxy(self.socks, self.http)
+                    self.log.emit("系统代理已设置", "info")
+            except Exception as e:
+                self.log.emit(f"系统代理设置异常: {e}", "warn")
             self.done.emit(True, "代理已启动")
         except Exception as e:
-            self.done.emit(False, str(e))
+            try:
+                eng.write_log(f"启动异常: {e}", "ERROR")
+            except Exception:
+                pass
+            self.done.emit(False, f"启动异常: {e}")
 
 
 
-
-
-
-# ─────────────── 托盘图标：龙凤太极（工作中动态 / 警告红闪） ───────────────
 
 class IconAnimator:
-    """
-    disconnected：静态
-    connecting / connected / tun：动画帧循环（软件在工作时保持动态，一眼可辨）
-    warning：红色闪烁动画
-    """
+    """托盘图标：未连接静态；连接中/已连接/TUN 星旋；警告 旋转+闪烁。"""
     STATES = ("disconnected", "connecting", "connected", "tun", "warning")
     ANIMATED = ("connecting", "connected", "tun", "warning")
 
@@ -140,24 +158,24 @@ class IconAnimator:
 
     def _load_frames(self, state: str):
         d = self.icons_dir / "anim" / state
-        if not d.is_dir():
-            return []
-        return [QIcon(str(f)) for f in sorted(d.glob("frame_*.png"))]
+        frames = []
+        if d.is_dir():
+            for p in sorted(d.glob("frame_*.png")):
+                frames.append(QIcon(str(p)))
+        self._frames = frames
+        self._idx = 0
 
     def set_state(self, state: str):
         if state not in self.STATES:
             state = "disconnected"
-        self.state = state
         self._timer.stop()
-        self._idx = 0
+        self.state = state
         if state in self.ANIMATED:
-            self._frames = self._load_frames(state)
+            self._load_frames(state)
             if self._frames:
                 self.apply_cb(self._frames[0])
-                # 连接中较快；已连接/TUN 太极慢转；警告更快闪烁
-                intervals = {"connecting": 100, "connected": 120, "tun": 110, "warning": 90}
-                self._timer.setInterval(intervals.get(state, 120))
-                self._timer.start()
+                # warning 稍快以体现闪烁
+                self._timer.start(90 if state == "warning" else 110)
                 return
         icon = self._static.get(state) or self._static.get("disconnected")
         if icon:
@@ -171,7 +189,6 @@ class IconAnimator:
 
     def stop(self):
         self._timer.stop()
-
 
 
 
@@ -201,197 +218,319 @@ class MainWindow(QMainWindow):
 
     # —— layout: everything in stretchable layouts / scroll areas ——
     def _build_ui(self):
+        """v2rayN 风格布局：顶栏菜单 | 分组+工具 | 节点表 | 底栏状态"""
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(10, 8, 10, 6)
-        root.setSpacing(8)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # Top bar
-        top = QHBoxLayout()
-        self.lbl_brand = QLabel(f"<b style='color:#2563EB;font-size:16px'>Orbit</b>  "
-                               f"<span style='color:gray'>v{eng.APP_VERSION}</span>")
-        self.lbl_status = QLabel("未运行")
-        self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;font-size:14px")
-        self.lbl_node = QLabel("节点: 无")
-        self.lbl_node.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        top.addWidget(self.lbl_brand)
-        top.addSpacing(12)
-        top.addWidget(self.lbl_status)
-        top.addSpacing(12)
-        top.addWidget(self.lbl_node, 1)
-        root.addLayout(top)
+        # ===== 顶栏工具条（仿 v2rayN） =====
+        bar = QToolBar()
+        bar.setMovable(False)
+        bar.setIconSize(QSize(18, 18))
+        bar.setStyleSheet(
+            "QToolBar{background:#F5F6F8;border-bottom:1px solid #E5E7EB;spacing:4px;padding:4px 8px;}"
+            "QToolButton{padding:6px 10px;border-radius:6px;}"
+            "QToolButton:hover{background:#E8EAED;}"
+        )
+        self.addToolBar(bar)
+        self.act_config = bar.addAction("☰  配置项")
+        self.act_subs = bar.addAction("⧉  订阅分组")
+        self.act_settings = bar.addAction("⚙  设置")
+        self.act_help = bar.addAction("?  帮助")
+        bar.addSeparator()
+        self.act_restart = bar.addAction("↻  重启服务")
+        self.act_import = bar.addAction("导入")
+        self.act_ping = bar.addAction("测速")
+        bar.addSeparator()
+        self.btn_start = QPushButton("▶  启动")
+        self.btn_stop = QPushButton("■  停止")
+        self.btn_start.setStyleSheet("QPushButton{background:#3B82F6;color:white;border:none;padding:6px 14px;border-radius:6px;font-weight:600;}")
+        self.btn_stop.setStyleSheet("QPushButton{background:#EF4444;color:white;border:none;padding:6px 14px;border-radius:6px;font-weight:600;}")
+        bar.addWidget(self.btn_start)
+        bar.addWidget(self.btn_stop)
 
-        # Search + URL row
-        row1 = QHBoxLayout()
+        # ===== 第二行：分组 chips + 搜索 + 模式 =====
+        row2w = QWidget()
+        row2w.setStyleSheet("background:#FAFBFC;border-bottom:1px solid #E5E7EB;")
+        row2 = QHBoxLayout(row2w)
+        row2.setContentsMargins(12, 8, 12, 8)
+        row2.setSpacing(8)
+        self.btn_grp_all = QPushButton("所有")
+        self.btn_grp_all.setCheckable(True)
+        self.btn_grp_all.setChecked(True)
+        self.btn_grp_all.setStyleSheet(
+            "QPushButton{padding:4px 12px;border-radius:12px;border:1px solid #D1D5DB;background:white;}"
+            "QPushButton:checked{background:#3B82F6;color:white;border-color:#3B82F6;}"
+        )
+        row2.addWidget(self.btn_grp_all)
         self.ed_search = QLineEdit()
-        self.ed_search.setPlaceholderText("🔍 搜索节点（回车过滤）")
-        self.ed_search.returnPressed.connect(self.apply_search)
-        self.btn_clear_search = QPushButton("×")
-        self.btn_clear_search.setFixedWidth(28)
-        self.btn_clear_search.clicked.connect(self.clear_search)
+        self.ed_search.setPlaceholderText("过滤器，按回车执行")
+        self.ed_search.setClearButtonEnabled(True)
+        self.ed_search.setMinimumWidth(180)
+        self.ed_search.setStyleSheet("QLineEdit{padding:6px 10px;border:1px solid #D1D5DB;border-radius:8px;background:white;}")
+        row2.addWidget(self.ed_search, 1)
         self.ed_url = QLineEdit()
-        self.ed_url.setPlaceholderText("🔗 订阅 URL 或节点链接")
-        self.btn_clear_url = QPushButton("×")
-        self.btn_clear_url.setFixedWidth(28)
-        self.btn_clear_url.clicked.connect(lambda: self.ed_url.clear())
+        self.ed_url.setPlaceholderText("订阅 URL 或节点链接")
+        self.ed_url.setClearButtonEnabled(True)
+        self.ed_url.setStyleSheet("QLineEdit{padding:6px 10px;border:1px solid #D1D5DB;border-radius:8px;background:white;}")
+        row2.addWidget(self.ed_url, 2)
         self.btn_load = QPushButton("加载")
-        self.btn_load.clicked.connect(self.load_subscription)
-        row1.addWidget(self.ed_search, 2)
-        row1.addWidget(self.btn_clear_search)
-        row1.addWidget(self.ed_url, 3)
-        row1.addWidget(self.btn_clear_url)
-        row1.addWidget(self.btn_load)
-        root.addLayout(row1)
-
-        # Action buttons
-        row2 = QHBoxLayout()
-        self.btn_import = QPushButton("导入本地")
-        self.btn_import.clicked.connect(self.import_local)
-        self.btn_test = QPushButton("测速")
-        self.btn_test.clicked.connect(self.run_latency_test)
-        self.btn_start = QPushButton("▶ 启动")
-        self.btn_start.clicked.connect(self.start_proxy)
-        self.btn_stop = QPushButton("■ 停止")
-        self.btn_stop.clicked.connect(self.stop_proxy)
-        for b in (self.btn_import, self.btn_test, self.btn_start, self.btn_stop):
-            b.setMinimumHeight(32)
-            row2.addWidget(b)
-        row2.addStretch(1)
+        self.btn_load.setStyleSheet("QPushButton{padding:6px 14px;border-radius:8px;border:1px solid #D1D5DB;background:white;}")
+        row2.addWidget(self.btn_load)
         self.cmb_mode = QComboBox()
-        self.cmb_mode.addItems(["规则模式", "全局模式", "直连"])
-        row2.addWidget(QLabel("模式"))
+        self.cmb_mode.addItems(["规则模式", "全局模式", "直连模式"])
+        self.cmb_mode.setStyleSheet("QComboBox{padding:5px 8px;border-radius:8px;border:1px solid #D1D5DB;}")
+        row2.addWidget(QLabel("路由"))
         row2.addWidget(self.cmb_mode)
-        root.addLayout(row2)
+        root.addWidget(row2w)
 
-        # Middle: table | settings (scroll)
-        mid = QSplitter(Qt.Horizontal)
-        mid.setChildrenCollapsible(False)
-
-        left = QWidget()
-        left_l = QVBoxLayout(left)
-        left_l.setContentsMargins(0, 0, 0, 0)
-        self.table = QTableWidget(0, 8)
+        # ===== 主区域：节点表（占满）+ 可选日志折叠 =====
+        split = QSplitter(Qt.Vertical)
+        # table
+        self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
-            ["类型", "别名", "地址", "端口", "传输", "分组", "延迟", "流量"]
+            ["#", "类型", "别名", "地址", "端口", "传输", "分组", "延迟(ms)", "速度"]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
-        self.table.setSortingEnabled(True)
         self.table.verticalHeader().setVisible(False)
-        hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        hh.setSectionResizeMode(2, QHeaderView.Stretch)
-        self.table.setSizeAdjustPolicy(QAbstractScrollArea.AdjustToContents)
-        self.table.doubleClicked.connect(self._on_row_double)
-        self.table.itemSelectionChanged.connect(self._on_sel_change)
-        left_l.addWidget(self.table)
-        mid.addWidget(left)
+        self.table.setShowGrid(False)
+        self.table.setStyleSheet(
+            "QTableWidget{border:none;background:#FFFFFF;alternate-background-color:#F8FAFC;gridline-color:transparent;}"
+            "QHeaderView::section{background:#F1F5F9;padding:8px 6px;border:none;border-bottom:1px solid #E2E8F0;font-weight:600;}"
+            "QTableWidget::item:selected{background:#3B82F6;color:white;}"
+        )
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(6, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(7, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(8, QHeaderView.ResizeToContents)
+        self.table.setSortingEnabled(True)
+        split.addWidget(self.table)
 
-        # Settings in scroll area — never cropped when window shrinks
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(200)
-        scroll.setFrameShape(QFrame.NoFrame)
-        panel = QWidget()
-        form = QVBoxLayout(panel)
-        form.setAlignment(Qt.AlignTop)
-        form.addWidget(self._section_title("设置"))
-        self.chk_tray = QCheckBox("关闭到托盘")
-        self.chk_autostart = QCheckBox("开机自启")
-        self.chk_autoconnect = QCheckBox("启动自动连接")
-        self.chk_lan = QCheckBox("允许局域网")
-        self.chk_tun = QCheckBox("TUN 模式（后续接入）")
-        for c in (self.chk_tray, self.chk_autostart, self.chk_autoconnect, self.chk_lan, self.chk_tun):
-            form.addWidget(c)
-        form.addWidget(self._section_title("端口"))
-        port_row = QHBoxLayout()
-        self.sp_socks = QSpinBox(); self.sp_socks.setRange(1024, 65535); self.sp_socks.setValue(10808)
-        self.sp_http = QSpinBox(); self.sp_http.setRange(1024, 65535); self.sp_http.setValue(10809)
-        port_row.addWidget(QLabel("SOCKS")); port_row.addWidget(self.sp_socks)
-        port_row.addWidget(QLabel("HTTP")); port_row.addWidget(self.sp_http)
-        form.addLayout(port_row)
-        form.addWidget(QLabel("提示：窗口可任意缩放，控件随布局伸缩，不会被裁切。"))
-        form.addStretch(1)
-        scroll.setWidget(panel)
-        mid.addWidget(scroll)
-        mid.setStretchFactor(0, 5)
-        mid.setStretchFactor(1, 2)
-        root.addWidget(mid, 1)
+        # log panel
+        log_wrap = QWidget()
+        log_l = QVBoxLayout(log_wrap)
+        log_l.setContentsMargins(8, 4, 8, 4)
+        log_top = QHBoxLayout()
+        log_top.addWidget(QLabel("运行日志"))
+        log_top.addStretch(1)
+        self.btn_copy_log = QPushButton("复制")
+        self.btn_clear_log = QPushButton("清空")
+        self.btn_open_logs = QPushButton("打开日志文件夹")
+        for b in (self.btn_copy_log, self.btn_clear_log, self.btn_open_logs):
+            b.setStyleSheet("QPushButton{padding:3px 10px;border:1px solid #D1D5DB;border-radius:6px;background:white;}")
+            log_top.addWidget(b)
+        log_l.addLayout(log_top)
+        self.log = QTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setStyleSheet("QTextEdit{font-family:Consolas,'Microsoft YaHei UI';background:#FAFAFA;border:1px solid #E5E7EB;border-radius:6px;}")
+        self.log.setMinimumHeight(100)
+        log_l.addWidget(self.log)
+        split.addWidget(log_wrap)
+        split.setStretchFactor(0, 5)
+        split.setStretchFactor(1, 2)
+        root.addWidget(split, 1)
 
-        # Log
-        log_hdr = QHBoxLayout()
-        log_hdr.addWidget(QLabel("运行日志"))
-        log_hdr.addStretch(1)
-        btn_copy = QPushButton("复制")
-        btn_copy.clicked.connect(self.copy_log)
-        btn_clear = QPushButton("清空")
-        btn_clear.clicked.connect(lambda: self.log_view.clear())
-        log_hdr.addWidget(btn_copy)
-        log_hdr.addWidget(btn_clear)
-        root.addLayout(log_hdr)
-        self.log_view = QTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setMinimumHeight(120)
-        self.log_view.setMaximumHeight(220)
-        self.log_view.setFont(QFont("Consolas", 10))
-        root.addWidget(self.log_view)
-
-        # Status bar
-        sb = QStatusBar()
-        self.setStatusBar(sb)
+        # ===== 底栏状态（仿 v2rayN） =====
+        foot = QWidget()
+        foot.setStyleSheet("background:#F5F6F8;border-top:1px solid #E5E7EB;")
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(12, 6, 12, 6)
         self.sb_ports = QLabel("本地: socks:10808 / http:10809")
-        self.sb_conn = QLabel("连接: 未运行")
-        self.sb_count = QLabel("节点数: 0")
-        sb.addWidget(self.sb_ports)
-        sb.addWidget(self.sb_conn)
-        sb.addPermanentWidget(self.sb_count)
+        self.sb_proxy = QLabel("系统代理: 未设置")
+        self.sb_node = QLabel("当前节点: 无")
+        self.sb_count = QLabel("节点: 0")
+        self.lbl_status = QLabel("未运行")
+        self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
+        self.lbl_brand = QLabel(f"Orbit v{eng.APP_VERSION}")
+        self.lbl_node = self.sb_node  # alias for old code
+        for w in (self.lbl_brand, self.lbl_status, self.sb_ports, self.sb_proxy, self.sb_node):
+            fl.addWidget(w)
+            fl.addSpacing(10)
+        fl.addStretch(1)
+        fl.addWidget(self.sb_count)
+        root.addWidget(foot)
 
-        self._log("Orbit Qt UI 已启动（v%s）— 界面可整体缩放" % eng.APP_VERSION, "info")
-        self._log("旧版 CustomTkinter 已迁移；功能将按阶段回填。", "info")
+        # 右侧设置区（精简进对话框，主界面不再挤一堆 checkbox）
+        # 保留隐藏控件以兼容旧逻辑
+        self.chk_tray = QCheckBox("关闭到托盘"); self.chk_tray.setChecked(True); self.chk_tray.hide()
+        self.chk_autostart = QCheckBox("开机自启"); self.chk_autostart.hide()
+        self.chk_autoconnect = QCheckBox("启动自动连接"); self.chk_autoconnect.hide()
+        self.chk_lan = QCheckBox("允许局域网"); self.chk_lan.hide()
+        self.chk_tun = QCheckBox("TUN 模式"); self.chk_tun.hide()
+        self.sp_socks = QSpinBox(); self.sp_socks.setRange(1024, 65535); self.sp_socks.setValue(10808); self.sp_socks.hide()
+        self.sp_http = QSpinBox(); self.sp_http.setRange(1024, 65535); self.sp_http.setValue(10809); self.sp_http.hide()
+
+        # 信号
+        self.btn_start.clicked.connect(self._on_start)
+        self.btn_stop.clicked.connect(self._on_stop)
+        self.act_import.triggered.connect(self._on_import_local)
+        self.act_ping.triggered.connect(self._on_ping)
+        self.btn_load.clicked.connect(self._on_load_url)
+        self.ed_search.returnPressed.connect(self._on_search)
+        self.btn_copy_log.clicked.connect(self._copy_log)
+        self.btn_clear_log.clicked.connect(self.log.clear)
+        self.btn_open_logs.clicked.connect(self._open_log_dir)
+        self.table.doubleClicked.connect(lambda *_: self._on_start())
+        self.act_settings.triggered.connect(self._show_settings_dialog)
+        self.act_help.triggered.connect(lambda: self._ui_log("Orbit v%s — 日志目录: logs/" % eng.APP_VERSION))
+        self.act_restart.triggered.connect(self._on_restart_core)
 
     def _section_title(self, text: str) -> QLabel:
         lb = QLabel(f"<b>{text}</b>")
         return lb
 
     # —— helpers ——
-    def _log(self, msg: str, level: str = "info"):
-        color = {"info": "#16A34A", "warn": "#DC2626", "err": "#DC2626"}.get(level, "#16A34A")
-        self.log_view.append(f'<span style="color:{color}">{msg}</span>')
+    def _log(self, msg, level="info"):
+        self._ui_log(str(msg), "ERROR" if level in ("err", "error") else ("WARN" if level in ("warn", "warning") else "INFO"))
 
-    def copy_log(self):
-        self.log_view.selectAll()
-        self.log_view.copy()
-        c = self.log_view.textCursor()
-        c.clearSelection()
-        self.log_view.setTextCursor(c)
 
-    def _load_state(self):
-        st = eng.load_settings()
-        self.nodes = list(st.get("nodes") or [])
-        self.chk_tray.setChecked(bool(st.get("close_to_tray")))
-        self.chk_lan.setChecked(bool(st.get("allow_lan")))
+    def _on_restart_core(self):
+        if self.running:
+            self._on_stop()
+            QTimer.singleShot(500, self._on_start)
+        else:
+            self._ui_log("当前未运行")
+
+
+
+    def _ui_log(self, msg: str, level: str = "INFO"):
+        from datetime import datetime
+        ts = datetime.now().strftime("%H:%M:%S")
+        color = "#16A34A"
+        lv = level.upper()
+        if lv in ("ERROR", "ERR") or "失败" in msg or "错误" in msg:
+            color, lv = "#DC2626", "ERROR"
+        elif lv in ("WARN", "WARNING") or "警告" in msg:
+            color, lv = "#D97706", "WARN"
+        self.log.append(f'<span style="color:{color}">[{ts}] {msg}</span>')
         try:
-            self.sp_socks.setValue(int(st.get("socks_port") or 10808))
-            self.sp_http.setValue(int(st.get("http_port") or 10809))
+            eng.write_log(msg, lv)
         except Exception:
             pass
-        self.refresh_table()
+
+    def _copy_log(self):
+        self.log.selectAll()
+        self.log.copy()
+        self._ui_log("日志已复制")
+
+    def _open_log_dir(self):
+        d = eng.get_log_dir()
+        try:
+            os.startfile(str(d))
+        except Exception:
+            self._ui_log(f"日志目录: {d}")
+
+    def _show_settings_dialog(self):
+        from PySide6.QtWidgets import QDialog, QFormLayout, QDialogButtonBox, QVBoxLayout as QV
+        dlg = QDialog(self)
+        dlg.setWindowTitle("设置")
+        dlg.resize(380, 300)
+        lay = QV(dlg)
+        form = QFormLayout()
+        for w in (self.chk_tray, self.chk_autostart, self.chk_autoconnect, self.chk_lan, self.chk_tun):
+            w.show()
+            form.addRow(w)
+        self.sp_socks.show(); self.sp_http.show()
+        form.addRow("SOCKS 端口", self.sp_socks)
+        form.addRow("HTTP 端口", self.sp_http)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok)
+        bb.accepted.connect(dlg.accept)
+        lay.addWidget(bb)
+        dlg.exec()
+        self.socks_port = int(self.sp_socks.value())
+        self.http_port = int(self.sp_http.value())
+
+    def _setup_tray_and_icons(self):
+        self.tray = QSystemTrayIcon(self)
+        ico = self._icons_dir / "orbit.ico"
+        if ico.exists():
+            self.tray.setIcon(QIcon(str(ico)))
+        menu = QMenu()
+        menu.addAction("显示主窗口", self.showNormal)
+        menu.addAction("启动", self._on_start)
+        menu.addAction("停止", self._on_stop)
+        menu.addSeparator()
+        menu.addAction("退出", self._quit_app)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._on_tray_activated)
+        self.tray.show()
+        self.icon_anim = IconAnimator(self._icons_dir, self._apply_tray_icon)
+        self.icon_anim.set_state("disconnected")
+
+    def _apply_tray_icon(self, icon: QIcon):
+        self.tray.setIcon(icon)
+        self.setWindowIcon(icon)
+
+    def set_icon_state(self, state: str):
+        if getattr(self, "icon_anim", None):
+            self.icon_anim.set_state(state)
+
+    def _on_tray_activated(self, reason):
+        if reason == QSystemTrayIcon.Trigger:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+    def _quit_app(self):
+        try:
+            self._on_stop()
+        except Exception:
+            pass
+        QApplication.instance().quit()
+
+    def closeEvent(self, event):
+        if self.chk_tray.isChecked():
+            event.ignore()
+            self.hide()
+            self.tray.showMessage("Orbit", "已最小化到托盘", QSystemTrayIcon.Information, 1500)
+        else:
+            self._quit_app()
+            event.accept()
+
+    def _load_state(self):
+        s = eng.load_settings()
+        self.nodes = s.get("nodes") or []
+        if not isinstance(self.nodes, list):
+            self.nodes = []
+        self.socks_port = int(s.get("socks_port") or 10808)
+        self.http_port = int(s.get("http_port") or 10809)
+        self.sp_socks.setValue(self.socks_port)
+        self.sp_http.setValue(self.http_port)
+        self._refresh_table()
+        eng.get_log_dir()
+        self._ui_log(f"已加载 {len(self.nodes)} 个节点")
+        self._ui_log(f"日志目录: {eng.get_log_dir()}")
 
     def _save_state(self):
         eng.save_settings({
             "nodes": self.nodes,
-            "close_to_tray": self.chk_tray.isChecked(),
-            "allow_lan": self.chk_lan.isChecked(),
-            "socks_port": self.sp_socks.value(),
-            "http_port": self.sp_http.value(),
-            "ui": "pyside6",
-            "version": eng.APP_VERSION,
+            "socks_port": int(self.sp_socks.value()),
+            "http_port": int(self.sp_http.value()),
         })
 
-    def refresh_table(self, filter_kw: str = ""):
-        kw = (filter_kw or "").strip().lower()
+    def _apply_status(self):
+        self.sb_ports.setText(f"本地: socks:{self.socks_port} / http:{self.http_port}")
+        if self.running:
+            self.lbl_status.setText("运行中")
+            self.lbl_status.setStyleSheet("color:#16A34A;font-weight:bold;")
+        else:
+            self.lbl_status.setText("未运行")
+            self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
+
+    def _refresh_table(self, filter_kw: str = None):
+        kw = (filter_kw if filter_kw is not None else self.ed_search.text()).strip().lower()
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
         shown = 0
@@ -405,7 +544,6 @@ class MainWindow(QMainWindow):
                 str(n.get("_group") or n.get("group") or ""),
             ]).lower()
             if kw and kw not in blob:
-                # protocol short aliases
                 proto = str(n.get("protocol") or "").lower()
                 alias = {"tr": "trojan", "vl": "vless", "vm": "vmess", "ss": "shadowsocks"}
                 if alias.get(kw) != proto and kw != proto:
@@ -414,12 +552,13 @@ class MainWindow(QMainWindow):
             self.table.insertRow(row)
             lat = n.get("latency")
             if isinstance(lat, int) and lat >= 0:
-                lat_s = f"{lat} ms"
+                lat_s = str(lat)
             elif lat == -1:
                 lat_s = "超时"
             else:
                 lat_s = "-"
             vals = [
+                str(shown + 1),
                 str(n.get("protocol") or "").upper(),
                 str(n.get("name") or ""),
                 str(n.get("address") or ""),
@@ -431,173 +570,173 @@ class MainWindow(QMainWindow):
             ]
             for col, v in enumerate(vals):
                 item = QTableWidgetItem(v)
-                if col == 6 and isinstance(lat, int) and 0 <= lat < 100:
+                if col == 7 and isinstance(lat, int) and 0 <= lat < 200:
                     item.setForeground(QColor("#16A34A"))
-                elif col == 6 and lat == -1:
+                elif col == 7 and lat == -1:
                     item.setForeground(QColor("#DC2626"))
                 self.table.setItem(row, col, item)
-            # store index into self.nodes
             self.table.item(row, 0).setData(Qt.UserRole, eng.node_key(n))
             shown += 1
         self.table.setSortingEnabled(True)
-        self.sb_count.setText(f"节点数: {len(self.nodes)}（显示 {shown}）")
+        self.sb_count.setText(f"节点: {len(self.nodes)}（显示 {shown}）")
 
-    def _find_node_by_key(self, key: str) -> Optional[dict]:
+    def _find_node_by_key(self, key: str):
         for n in self.nodes:
             if eng.node_key(n) == key:
                 return n
         return None
 
-    def _selected_nodes(self) -> List[dict]:
-        keys = []
-        for idx in self.table.selectionModel().selectedRows():
-            it = self.table.item(idx.row(), 0)
-            if it:
-                keys.append(it.data(Qt.UserRole))
-        out = []
-        for k in keys:
-            n = self._find_node_by_key(k)
-            if n:
-                out.append(n)
-        return out
+    def _selected_node(self):
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            return self.current_node
+        item = self.table.item(rows[0].row(), 0)
+        if not item:
+            return None
+        return self._find_node_by_key(item.data(Qt.UserRole))
 
-    def _on_sel_change(self):
-        nodes = self._selected_nodes()
-        if nodes:
-            self.current_node = nodes[0]
-            self.lbl_node.setText(f"节点: {nodes[0].get('name') or ''}")
+    def _on_search(self):
+        self._refresh_table(self.ed_search.text())
+        self._ui_log(f"搜索「{self.ed_search.text().strip() or '*'}」")
 
-    def _on_row_double(self):
-        self.start_proxy()
-
-    def apply_search(self):
-        self.refresh_table(self.ed_search.text())
-        self._log(f"操作：搜索「{self.ed_search.text().strip()}」", "info")
-
-    def clear_search(self):
-        self.ed_search.clear()
-        self.refresh_table()
-        self._log("操作：已清除搜索过滤", "info")
-
-    def load_subscription(self):
-        text = self.ed_url.text().strip()
-        if not text:
-            self._log("请输入订阅 URL 或节点链接", "warn")
+    def _on_import_local(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入本地订阅/节点", "",
+            "Supported (*.txt *.yaml *.yml *.json);;All (*.*)"
+        )
+        if not path:
             return
         try:
-            if text.startswith("http://") or text.startswith("https://"):
-                import urllib.request
-                req = urllib.request.Request(text, headers={"User-Agent": "Orbit/0.32"})
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    body = resp.read().decode("utf-8", errors="ignore")
-            else:
-                body = text
-            nodes = eng.parse_nodes_any(body)
-            if not nodes:
-                self._log("未能解析到节点", "warn")
-                return
-            gname = eng.normalize_group_name("在线订阅", local=False)
-            for n in nodes:
-                n["_group"] = gname
-                n["group"] = gname
-            self.nodes.extend(nodes)
-            self._save_state()
-            self.refresh_table()
-            self.ed_url.clear()
-            self._log(f"订阅解析完成，新增 {len(nodes)} 个节点", "info")
+            nodes = eng.parse_local_file(path)
         except Exception as e:
-            self._log(f"加载失败：{e}", "err")
+            self._ui_log(f"导入失败: {e}", "ERROR")
+            return
+        if not nodes:
+            self._ui_log("未解析到节点", "WARN")
+            return
+        exist = {eng.node_key(n) for n in self.nodes}
+        add = 0
+        for n in nodes:
+            k = eng.node_key(n)
+            if k not in exist:
+                self.nodes.append(n)
+                exist.add(k)
+                add += 1
+        self._save_state()
+        self._refresh_table()
+        self._ui_log(f"导入完成: +{add}（共 {len(self.nodes)}）")
+
+    def _on_load_url(self):
+        url = self.ed_url.text().strip()
+        if not url:
+            self._ui_log("请填写订阅 URL 或节点链接", "WARN")
+            return
+        self._ui_log("正在拉取…")
+        try:
+            if url.startswith("http://") or url.startswith("https://"):
+                nodes = eng.fetch_subscription(url)
+            else:
+                nodes = eng.parse_share_links(url)
+        except Exception as e:
+            self._ui_log(f"加载失败: {e}", "ERROR")
             self.ed_url.clear()
-
-    def import_local(self):
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "导入本地节点（可多选）",
-            "",
-            "节点/订阅 (*.txt *.yaml *.yml *.json);;All (*.*)",
-        )
-        if not paths:
             return
-        total = 0
-        for path in paths:
-            try:
-                raw = Path(path).read_text(encoding="utf-8", errors="ignore")
-            except Exception as e:
-                self._log(f"读取失败 {path}: {e}", "err")
-                continue
-            nodes = eng.parse_nodes_any(raw)
-            if not nodes:
-                self._log(f"未能解析：{Path(path).name}", "warn")
-                continue
-            gname = eng.normalize_group_name(Path(path).stem[:24], local=True)
-            for n in nodes:
-                n["_group"] = gname
-                n["group"] = gname
-                n["from_local"] = True
-            self.nodes.extend(nodes)
-            total += len(nodes)
-            self._log(f"文件「{Path(path).name}」→ {len(nodes)} 个节点（{gname}）", "info")
+        if not nodes:
+            self._ui_log("未解析到节点", "WARN")
+            return
+        exist = {eng.node_key(n) for n in self.nodes}
+        add = 0
+        for n in nodes:
+            k = eng.node_key(n)
+            if k not in exist:
+                self.nodes.append(n)
+                exist.add(k)
+                add += 1
         self._save_state()
-        self.refresh_table()
-        self._log(f"本地导入完成，共 {total} 个节点", "info")
+        self._refresh_table()
+        self.ed_url.clear()
+        self._ui_log(f"加载完成: +{add}（共 {len(self.nodes)}）")
 
-    def run_latency_test(self):
+    def _on_ping(self):
         if not self.nodes:
-            self._log("无节点可测", "warn")
+            self._ui_log("没有节点可测速", "WARN")
             return
-        if self._latency_worker and self._latency_worker.isRunning():
-            self._log("测速进行中…", "warn")
-            return
-        self._log(f"开始测速：{len(self.nodes)} 个节点", "info")
-        self._latency_worker = LatencyWorker(self.nodes)
-        self._latency_worker.progress.connect(
-            lambda c, t: self._log(f"进度 {c}/{t} …", "info") if c % 10 == 0 or c == t else None
-        )
-        self._latency_worker.finished_all.connect(self._on_latency_done)
-        self._latency_worker.start()
+        keys = []
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 0)
+            if it:
+                keys.append(it.data(Qt.UserRole))
+        targets = [n for n in self.nodes if eng.node_key(n) in set(keys)] or list(self.nodes)
+        self._ui_log(f"开始测速: {len(targets)} 个节点")
+        self.act_ping.setEnabled(False)
 
-    def _on_latency_done(self):
-        ok = sum(1 for n in self.nodes if isinstance(n.get("latency"), int) and n["latency"] >= 0)
-        self._log(f"测速完成：成功 {ok}/{len(self.nodes)}", "info")
-        # pick best
-        best = None
-        best_ms = 10 ** 9
-        for n in self.nodes:
-            lat = n.get("latency")
-            if isinstance(lat, int) and 0 <= lat < best_ms:
-                best_ms = lat
-                best = n
-        if best:
-            self.current_node = best
-            self.lbl_node.setText(f"节点: {best.get('name')} ({best_ms}ms)")
-            self._log(f"已选择最低延迟：{best.get('name')} ({best_ms}ms)", "info")
-        self.refresh_table(self.ed_search.text())
-        self._save_state()
+        class _W(QThread):
+            progress = Signal(int, int)
+            finished_ok = Signal(list)
+            def __init__(self, nodes):
+                super().__init__()
+                self.nodes = nodes
+            def run(self):
+                out = []
+                total = len(self.nodes)
+                for i, n in enumerate(self.nodes):
+                    try:
+                        ms = eng.ping_node(n, timeout=3.0)
+                    except Exception:
+                        ms = -1
+                    nn = dict(n)
+                    nn["latency"] = ms
+                    out.append(nn)
+                    if (i + 1) % 10 == 0 or i + 1 == total:
+                        self.progress.emit(i + 1, total)
+                self.finished_ok.emit(out)
 
-    def start_proxy(self):
+        self._ping_worker = _W(targets)
+        def on_prog(a, b):
+            self._ui_log(f"测速进度 {a}/{b}")
+        def on_done(nodes):
+            mp = {eng.node_key(n): n.get("latency") for n in nodes}
+            for n in self.nodes:
+                k = eng.node_key(n)
+                if k in mp:
+                    n["latency"] = mp[k]
+            self._save_state()
+            self._refresh_table()
+            self.act_ping.setEnabled(True)
+            ok = sum(1 for n in nodes if isinstance(n.get("latency"), int) and n["latency"] >= 0)
+            self._ui_log(f"测速完成: 成功 {ok}/{len(nodes)}")
+            best = None
+            for n in nodes:
+                lat = n.get("latency")
+                if isinstance(lat, int) and lat >= 0:
+                    if best is None or lat < best.get("latency", 10**9):
+                        best = n
+            if best:
+                self.current_node = self._find_node_by_key(eng.node_key(best)) or best
+                self.sb_node.setText(f"当前节点: {best.get('name') or best.get('address')}")
+                self._ui_log(f"最低延迟: {best.get('name')} ({best.get('latency')}ms)")
+        self._ping_worker.progress.connect(on_prog)
+        self._ping_worker.finished_ok.connect(on_done)
+        self._ping_worker.start()
+
+    def _on_start(self):
         if self.running:
-            self._log("代理已在运行中", "warn")
+            self._ui_log("已在运行中")
             return
-        node = self.current_node
+        node = self._selected_node()
         if not node:
-            sel = self._selected_nodes()
-            node = sel[0] if sel else None
-        if not node:
-            self._log("请先选择节点", "warn")
+            self._ui_log("请先选择节点", "WARN")
             return
         self.current_node = node
-        sp, hp = eng.pick_ports((self.sp_socks.value(), self.sp_http.value()))
-        self.socks_port, self.http_port = sp, hp
-        if (sp, hp) != (self.sp_socks.value(), self.sp_http.value()):
-            self._log(f"警告：端口占用，改用 {sp}/{hp}", "warn")
-            self.sp_socks.setValue(sp)
-            self.sp_http.setValue(hp)
-        self._log(f"使用节点：[{node.get('protocol')}] {node.get('name')}", "info")
-        self.btn_start.setEnabled(False)
+        self.socks_port = int(self.sp_socks.value())
+        self.http_port = int(self.sp_http.value())
+        self.sb_node.setText(f"当前节点: {node.get('name') or node.get('address')}")
+        self._ui_log(f"使用节点: [{node.get('protocol')}] {node.get('name')}")
         self.set_icon_state("connecting")
-        self._start_worker = StartWorker(node, sp, hp)
-        self._start_worker.log.connect(lambda m, lv: self._log(m, lv))
+        self.btn_start.setEnabled(False)
+        self._start_worker = StartWorker(node, self.socks_port, self.http_port)
+        self._start_worker.log.connect(lambda t, lv: self._log(t, lv))
         self._start_worker.done.connect(self._on_start_done)
-        # keep proc reference via worker
         self._start_worker.start()
 
     def _on_start_done(self, ok: bool, msg: str):
@@ -606,128 +745,43 @@ class MainWindow(QMainWindow):
             self.running = True
             self.proxy_proc = getattr(self._start_worker, "proc", None)
             self.lbl_status.setText("运行中")
-            self.lbl_status.setStyleSheet("color:#16A34A;font-weight:bold;font-size:14px")
-            self.sb_conn.setText("连接: 运行中 · 系统代理")
+            self.lbl_status.setStyleSheet("color:#16A34A;font-weight:bold;")
+            self.sb_proxy.setText("系统代理: 已设置")
             self.sb_ports.setText(f"本地: socks:{self.socks_port} / http:{self.http_port}")
-            self.setWindowTitle(f"Orbit  ● 运行中  v{eng.APP_VERSION}")
-            # TUN 勾选时用 TUN 动态/静态图标，否则已连接动态帧
-            if getattr(self, "chk_tun", None) is not None and self.chk_tun.isChecked():
+            self.setWindowTitle(f"Orbit ● 运行中 v{eng.APP_VERSION}")
+            if self.chk_tun.isChecked():
                 self.set_icon_state("tun")
             else:
                 self.set_icon_state("connected")
-            self._log(msg, "info")
+            self._ui_log(msg)
         else:
             self.set_icon_state("warning")
-            self._log(msg, "err")
-            QTimer.singleShot(2500, lambda: self.set_icon_state("disconnected") if not self.running else None)
+            self._ui_log(msg, "ERROR")
+            self._ui_log("请打开 logs/ 查看 core-*.log 获取内核详细错误", "ERROR")
 
-    def stop_proxy(self):
+    def _on_stop(self):
         try:
-            if self.proxy_proc and self.proxy_proc.poll() is None:
+            if getattr(self, "proxy_proc", None) and self.proxy_proc.poll() is None:
                 self.proxy_proc.terminate()
                 try:
                     self.proxy_proc.wait(timeout=2)
                 except Exception:
                     self.proxy_proc.kill()
-        except Exception:
-            pass
+        except Exception as e:
+            self._ui_log(f"停止进程异常: {e}", "WARN")
         self.proxy_proc = None
         self.running = False
-        eng.set_windows_proxy(False)
+        try:
+            if hasattr(eng, "set_windows_proxy"):
+                eng.set_windows_proxy(False, self.socks_port, self.http_port)
+        except Exception as e:
+            self._ui_log(f"还原系统代理异常: {e}", "WARN")
         self.lbl_status.setText("未运行")
-        self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;font-size:14px")
-        self.sb_conn.setText("连接: 未运行")
-        self.setWindowTitle(f"Orbit  v{eng.APP_VERSION}")
+        self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
+        self.sb_proxy.setText("系统代理: 未设置")
+        self.setWindowTitle(f"Orbit v{eng.APP_VERSION}")
         self.set_icon_state("disconnected")
-        self._log("代理已停止，系统代理已还原", "info")
-
-
-    def _setup_tray_and_icons(self):
-        """系统托盘 + 动态/静态图标状态机。"""
-        self.tray = QSystemTrayIcon(self)
-        menu = QMenu()
-        act_show = QAction("显示主窗口", self)
-        act_show.triggered.connect(self._tray_show)
-        act_start = QAction("启动代理", self)
-        act_start.triggered.connect(self.start_proxy)
-        act_stop = QAction("停止代理", self)
-        act_stop.triggered.connect(self.stop_proxy)
-        act_quit = QAction("退出", self)
-        act_quit.triggered.connect(self._tray_quit)
-        menu.addAction(act_show)
-        menu.addSeparator()
-        menu.addAction(act_start)
-        menu.addAction(act_stop)
-        menu.addSeparator()
-        menu.addAction(act_quit)
-        self.tray.setContextMenu(menu)
-        self.tray.activated.connect(self._on_tray_activated)
-        self.icon_anim = IconAnimator(self._icons_dir, self._apply_icon)
-        self.icon_anim.set_state("disconnected")
-        self.tray.show()
-        self.tray.setToolTip("Orbit — 未连接")
-
-    def _apply_icon(self, icon: QIcon):
-        self.setWindowIcon(icon)
-        if hasattr(self, "tray") and self.tray is not None:
-            self.tray.setIcon(icon)
-
-    def set_icon_state(self, state: str):
-        """disconnected | connecting | connected | tun | warning"""
-        if hasattr(self, "icon_anim"):
-            self.icon_anim.set_state(state)
-        tips = {
-            "disconnected": "Orbit — 未连接",
-            "connecting": "Orbit — 连接中…",
-            "connected": "Orbit — 已连接",
-            "tun": "Orbit — TUN 模式",
-            "warning": "Orbit — 警告",
-        }
-        if hasattr(self, "tray") and self.tray is not None:
-            self.tray.setToolTip(tips.get(state, "Orbit"))
-
-    def _tray_show(self):
-        self.showNormal()
-        self.raise_()
-        self.activateWindow()
-
-    def _tray_quit(self):
-        try:
-            self.stop_proxy()
-        except Exception:
-            pass
-        self._save_state()
-        if hasattr(self, "icon_anim"):
-            self.icon_anim.stop()
-        if hasattr(self, "tray"):
-            self.tray.hide()
-        QApplication.instance().quit()
-
-    def _on_tray_activated(self, reason):
-        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
-            self._tray_show()
-
-    def _apply_status(self):
-        self.sb_ports.setText(f"本地: socks:{self.sp_socks.value()} / http:{self.sp_http.value()}")
-
-    def closeEvent(self, event):
-        # 勾选「关闭到托盘」且在运行：最小化到托盘，不退出
-        if self.chk_tray.isChecked():
-            event.ignore()
-            self.hide()
-            if hasattr(self, "tray"):
-                self.tray.showMessage("Orbit", "已最小化到托盘", QSystemTrayIcon.MessageIcon.Information, 1500)
-            return
-        try:
-            self.stop_proxy()
-        except Exception:
-            pass
-        if hasattr(self, "icon_anim"):
-            self.icon_anim.stop()
-        if hasattr(self, "tray"):
-            self.tray.hide()
-        self._save_state()
-        event.accept()
+        self._ui_log("代理已停止")
 
 
 def main():
