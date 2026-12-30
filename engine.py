@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.7"
+APP_VERSION = "0.1.8"
 APP_NAME = "Orbit"
 
 def get_base_dir() -> Path:
@@ -435,23 +435,38 @@ def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10
             0, winreg.KEY_SET_VALUE,
         )
         if enable:
+            # 浏览器走 HTTP 代理端口
             server = f"127.0.0.1:{http_port}"
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1)
             winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, server)
+            # 本地地址不走代理
+            winreg.SetValueEx(
+                key, "ProxyOverride", 0, winreg.REG_SZ,
+                "localhost;127.*;10.*;192.168.*;<local>",
+            )
         else:
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+            try:
+                winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, "")
+            except Exception:
+                pass
         winreg.CloseKey(key)
-        # notify
+        # 通知系统代理变更
         try:
             import ctypes
+            INTERNET_OPTION_SETTINGS_CHANGED = 39
+            INTERNET_OPTION_REFRESH = 37
             internet_set_option = ctypes.windll.Wininet.InternetSetOptionW
-            internet_set_option(0, 39, 0, 0)
-            internet_set_option(0, 37, 0, 0)
+            internet_set_option(0, INTERNET_OPTION_SETTINGS_CHANGED, 0, 0)
+            internet_set_option(0, INTERNET_OPTION_REFRESH, 0, 0)
         except Exception:
             pass
         return "已设置" if enable else "已清除"
     except Exception as e:
         return f"失败: {e}"
+
+
+
 
 def port_in_use(port: int) -> bool:
     try:

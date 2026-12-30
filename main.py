@@ -251,6 +251,50 @@ def _make_tool_icon(kind: str, size: int = 16, color="#1F2937") -> QIcon:
     return QIcon(pm)
 
 
+
+class ToggleSwitch(QCheckBox):
+    """圆角轨道 + 圆形滑块：开=蓝，关=灰（对标截图）"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setText("")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(46, 24)
+
+    def paintEvent(self, event):
+        from PySide6.QtGui import QPainter, QColor, QBrush, QPen
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        # track
+        if self.isChecked():
+            track = QColor("#93C5FD")
+            knob = QColor("#3B82F6")
+        else:
+            track = QColor("#E5E7EB")
+            knob = QColor("#FFFFFF")
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(track))
+        p.drawRoundedRect(0, 2, w, h - 4, (h - 4) // 2, (h - 4) // 2)
+        # knob
+        margin = 2
+        r = h - 4
+        if self.isChecked():
+            x = w - r - margin
+        else:
+            x = margin
+        p.setBrush(QBrush(knob))
+        p.setPen(QPen(QColor("#D1D5DB"), 1))
+        p.drawEllipse(x, margin + 1, r, r)
+        p.end()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.setChecked(not self.isChecked())
+            self.toggled.emit(self.isChecked())
+        super().mouseReleaseEvent(event)
+
+
 class MainWindow(QMainWindow):
     """Orbit UI — 对标 v2rayN 布局（框架优先）"""
 
@@ -385,14 +429,14 @@ class MainWindow(QMainWindow):
         m_set.addAction("备份和还原", lambda: self._ui_log("备份还原后续接入"))
         m_set.addAction("打开存储所在的位置", self._open_app_dir)
 
-        m_help = mb.addMenu("?  帮助")
+        m_help = mb.addMenu("ⓘ  帮助")
         m_help.addAction("关于 Orbit", lambda: self._ui_log(f"Orbit v{eng.APP_VERSION}"))
         m_help.addAction("打开日志文件夹", self._open_log_dir)
 
         mb.addAction("↻  重启服务").triggered.connect(self._on_restart_core)
         mb.addAction("−  关闭").triggered.connect(self.close)
 
-        m_more = mb.addMenu("⋮")
+        m_more = mb.addMenu("···")
         for label in ("主题", "颜色", "字体大小", "语言（需重启）  简体中文"):
             m_more.addAction(label, lambda: self._ui_log("外观选项后续接入"))
 
@@ -414,11 +458,11 @@ class MainWindow(QMainWindow):
         w = QWidget()
         w.setStyleSheet("background:#F3F4F6;border-bottom:1px solid #E5E7EB;")
         lay = QHBoxLayout(w)
-        lay.setContentsMargins(12, 8, 12, 8)
-        lay.setSpacing(8)
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setSpacing(6)
 
         self._grp_bar = QHBoxLayout()
-        self._grp_bar.setSpacing(6)
+        self._grp_bar.setSpacing(4)
         lay.addLayout(self._grp_bar)
 
         self.btn_edit_grp = self._circle_btn("pencil", "编辑订阅分组")
@@ -431,15 +475,16 @@ class MainWindow(QMainWindow):
         self.ed_search = QLineEdit()
         self.ed_search.setPlaceholderText("过滤器，按回车执行")
         self.ed_search.setClearButtonEnabled(True)
-        self.ed_search.setMinimumWidth(160)
-        self.ed_search.setMaximumWidth(320)
+        self.ed_search.setMinimumWidth(140)
+        self.ed_search.setMaximumWidth(260)
         self.ed_search.setStyleSheet(
             "QLineEdit{padding:7px 14px;border:1px solid #D1D5DB;border-radius:18px;"
             "background:white;min-height:20px;}"
             "QLineEdit:focus{border:1px solid #3B82F6;}"
         )
         self.ed_search.returnPressed.connect(self._on_search)
-        lay.addWidget(self.ed_search, 1)
+        lay.addWidget(self.ed_search)
+        lay.addStretch(1)
 
         self.btn_colfit = self._circle_btn("fit", "自动调整列宽")
         self.btn_latency = self._circle_btn("bolt", "一键测速真连接延迟")
@@ -518,9 +563,10 @@ class MainWindow(QMainWindow):
         for i in range(self.table.columnCount()):
             hdr.setSectionResizeMode(i, QHeaderView.Interactive)
         # 初始合理宽度，之后用户可拖拽
-        widths = [40, 72, 180, 160, 64, 80, 64, 100, 80, 90]
+        widths = [44, 72, 160, 180, 56, 72, 56, 100, 80, 90]
         for i, w in enumerate(widths):
             self.table.setColumnWidth(i, w)
+            self.table.horizontalHeader().setMinimumSectionSize(48)
         self.table.setSortingEnabled(True)
         self.table.doubleClicked.connect(lambda *_: self._on_start())
         self.log = QTextEdit()
@@ -567,18 +613,7 @@ class MainWindow(QMainWindow):
         tun_l.setSpacing(6)
         tun_lab = QLabel("启用 Tun")
         tun_lab.setStyleSheet("font-size:12px;color:#4B5563;")
-        self.chk_tun = QCheckBox()
-        self.chk_tun.setText("")
-        self.chk_tun.setFixedSize(52, 28)
-        self.chk_tun.setCursor(Qt.PointingHandCursor)
-        self.chk_tun.setStyleSheet(
-            "QCheckBox{spacing:0px;}"
-            "QCheckBox::indicator{width:48px;height:26px;border-radius:13px;}"
-            "QCheckBox::indicator:unchecked{"
-            "  background:#E5E7EB;border:1px solid #D1D5DB;border-radius:13px;}"
-            "QCheckBox::indicator:checked{"
-            "  background:#93C5FD;border:1px solid #60A5FA;border-radius:13px;}"
-        )
+        self.chk_tun = ToggleSwitch()
         tun_l.addWidget(self.chk_tun)
         grid.addWidget(tun_wrap)
 
@@ -1169,8 +1204,17 @@ class MainWindow(QMainWindow):
             self._ui_log("请先选择节点", "WARN")
             return
         self.current_node = node
-        self.socks_port = int(self.sp_socks.value())
-        self.http_port = int(self.sp_http.value())
+        # 端口占用则自动切到 20808/20809
+        try:
+            sp, hp = eng.pick_ports((int(self.sp_socks.value()), int(self.sp_http.value())))
+        except Exception:
+            sp, hp = int(self.sp_socks.value()), int(self.sp_http.value())
+        if (sp, hp) != (int(self.sp_socks.value()), int(self.sp_http.value())):
+            self._ui_log(f"端口占用，改用 {sp}/{hp}", "WARN")
+        self.socks_port, self.http_port = sp, hp
+        self.sp_socks.setValue(sp)
+        self.sp_http.setValue(hp)
+        self.lan_port = sp
         self.sb_node.setText(f"当前节点: {node.get('name') or node.get('address')}")
         lat = node.get("latency")
         self.sb_latency.setText(f"延迟: {lat} ms | 真连: {lat} ms" if isinstance(lat, int) and lat >= 0 else "延迟: - | 真连: -")
@@ -1199,13 +1243,18 @@ class MainWindow(QMainWindow):
             else:
                 self.set_icon_state("connected")
             # 按系统代理下拉应用
-            mode = self.cmb_sysproxy.currentText()
-            if "自动配置" in mode or "系统代理" in mode:
-                try:
-                    eng.set_windows_proxy(True, self.socks_port, self.http_port)
-                    self._ui_log("系统代理已设置")
-                except Exception as e:
-                    self._ui_log(f"系统代理设置失败: {e}", "ERROR")
+            # 双击启动后同步下拉为「自动配置系统代理」并写入注册表
+            self.cmb_sysproxy.blockSignals(True)
+            for i in range(self.cmb_sysproxy.count()):
+                if "自动配置" in self.cmb_sysproxy.itemText(i):
+                    self.cmb_sysproxy.setCurrentIndex(i)
+                    break
+            self.cmb_sysproxy.blockSignals(False)
+            try:
+                r = eng.set_windows_proxy(True, self.socks_port, self.http_port)
+                self._ui_log(f"系统代理: {r}")
+            except Exception as e:
+                self._ui_log(f"系统代理设置失败: {e}", "ERROR")
             self._ui_log(msg)
         else:
             self.set_icon_state("warning")
@@ -1232,6 +1281,12 @@ class MainWindow(QMainWindow):
         self.lbl_status.setText("未运行")
         self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
         self.set_icon_state("disconnected")
+        self.cmb_sysproxy.blockSignals(True)
+        for i in range(self.cmb_sysproxy.count()):
+            if "清除" in self.cmb_sysproxy.itemText(i):
+                self.cmb_sysproxy.setCurrentIndex(i)
+                break
+        self.cmb_sysproxy.blockSignals(False)
         self._apply_status()
         self._ui_log("代理已停止")
 
