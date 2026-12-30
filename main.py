@@ -251,28 +251,32 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
 
         self._build_menubar()
-        root.addWidget(self._build_toolbar_row())
         root.addWidget(self._build_group_row())
         root.addWidget(self._build_table(), 1)
         root.addWidget(self._build_footer())
 
         self.resize(1100, 720)
-        self.setMinimumSize(900, 560)
+        self.setMinimumSize(920, 560)
+
+        # 启动/停止不在顶栏占位，走菜单与托盘（对标 v2rayN）
+        self.btn_start = QPushButton(); self.btn_start.hide()
+        self.btn_stop = QPushButton(); self.btn_stop.hide()
+        self.btn_import = QPushButton(); self.btn_import.hide()
+        self.btn_ping = QPushButton(); self.btn_ping.hide()
 
     def _build_menubar(self):
-        """第一排：配置项 | 订阅分组 | 设置 | 帮助 | 重启服务 | 关闭 | ⋯"""
         mb = self.menuBar()
+        mb.setNativeMenuBar(False)
         mb.setStyleSheet(
-            "QMenuBar{background:#F5F6F8;border-bottom:1px solid #E5E7EB;padding:2px 4px;}"
-            "QMenuBar::item{padding:6px 12px;border-radius:4px;}"
-            "QMenuBar::item:selected{background:#E8EAED;}"
-            "QMenu{background:white;border:1px solid #E5E7EB;padding:4px;}"
-            "QMenu::item{padding:6px 28px 6px 16px;}"
-            "QMenu::item:selected{background:#EEF2FF;color:#1E3A8A;}"
-            "QMenu::separator{height:1px;background:#E5E7EB;margin:4px 8px;}"
+            "QMenuBar{background:#F3F4F6;border-bottom:1px solid #E5E7EB;padding:4px 6px;spacing:2px;}"
+            "QMenuBar::item{padding:7px 12px;border-radius:6px;margin-right:2px;color:#374151;}"
+            "QMenuBar::item:selected{background:#E5E7EB;}"
+            "QMenu{background:#FFFFFF;border:1px solid #E5E7EB;border-radius:8px;padding:6px;}"
+            "QMenu::item{padding:7px 36px 7px 16px;border-radius:4px;}"
+            "QMenu::item:selected{background:#DBEAFE;color:#1E3A8A;}"
+            "QMenu::separator{height:1px;background:#E5E7EB;margin:6px 10px;}"
         )
 
-        # 配置项
         m_cfg = mb.addMenu("☰  配置项")
         m_cfg.addAction("从剪贴板导入分享链接\tCtrl+V", self._on_paste_import)
         m_cfg.addAction("扫描屏幕上的二维码\tCtrl+S", lambda: self._ui_log("扫码功能后续接入", "WARN"))
@@ -286,8 +290,11 @@ class MainWindow(QMainWindow):
         for proto in ("VMess", "VLESS", "Shadowsocks", "Trojan", "Hysteria2",
                       "WireGuard", "MASQUE", "SOCKS", "HTTP", "TUIC", "Anytls"):
             m_cfg.addAction(f"添加 [{proto}]", lambda p=proto: self._ui_log(f"添加 {p} 节点编辑器后续接入"))
+        m_cfg.addSeparator()
+        m_cfg.addAction("导入本地文件…", self._on_import_local)
+        m_cfg.addAction("启动代理", self._on_start)
+        m_cfg.addAction("停止代理", self._on_stop)
 
-        # 订阅分组
         m_sub = mb.addMenu("⧉  订阅分组")
         m_sub.addAction("订阅分组设置", self._on_group_settings)
         m_sub.addSeparator()
@@ -295,8 +302,9 @@ class MainWindow(QMainWindow):
         m_sub.addAction("更新全部订阅 (通过代理)", lambda: self._on_update_subs(True, True))
         m_sub.addAction("更新当前订阅 (不通过代理)", lambda: self._on_update_subs(False, False))
         m_sub.addAction("更新当前订阅 (通过代理)", lambda: self._on_update_subs(True, False))
+        m_sub.addSeparator()
+        m_sub.addAction("从 URL 加载订阅…", self._prompt_load_url)
 
-        # 设置
         m_set = mb.addMenu("⚙  设置")
         m_set.addAction("参数设置", self._show_settings_dialog)
         m_set.addAction("路由设置", lambda: self._ui_log("路由设置后续接入"))
@@ -311,87 +319,43 @@ class MainWindow(QMainWindow):
         m_set.addAction("备份和还原", lambda: self._ui_log("备份还原后续接入"))
         m_set.addAction("打开存储所在的位置", self._open_app_dir)
 
-        # 帮助
         m_help = mb.addMenu("?  帮助")
         m_help.addAction("关于 Orbit", lambda: self._ui_log(f"Orbit v{eng.APP_VERSION}"))
         m_help.addAction("打开日志文件夹", self._open_log_dir)
 
-        # 重启服务
-        act_re = mb.addAction("↻  重启服务")
-        act_re.triggered.connect(self._on_restart_core)
+        mb.addAction("↻  重启服务").triggered.connect(self._on_restart_core)
+        mb.addAction("−  关闭").triggered.connect(self.close)
 
-        # 关闭
-        act_close = mb.addAction("−  关闭")
-        act_close.triggered.connect(self.close)
-
-        # ⋯ 主题/颜色/字体/语言
         m_more = mb.addMenu("⋮")
-        self._act_theme = m_more.addAction("主题")
-        self._act_color = m_more.addAction("颜色")
-        self._act_font = m_more.addAction("字体大小")
-        self._act_lang = m_more.addAction("语言（需重启）  简体中文")
-        for a in (self._act_theme, self._act_color, self._act_font, self._act_lang):
-            a.triggered.connect(lambda: self._ui_log("外观选项后续接入"))
+        for label in ("主题", "颜色", "字体大小", "语言（需重启）  简体中文"):
+            m_more.addAction(label, lambda: self._ui_log("外观选项后续接入"))
 
-    def _build_toolbar_row(self) -> QWidget:
-        """启动/停止 + 导入测速快捷（顶栏右侧风格）"""
-        w = QWidget()
-        w.setStyleSheet("background:#F5F6F8;border-bottom:1px solid #E5E7EB;")
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(10, 4, 10, 4)
-        lay.addStretch(1)
-        self.btn_import = QPushButton("导入")
-        self.btn_ping = QPushButton("测速")
-        self.btn_start = QPushButton("▶  启动")
-        self.btn_stop = QPushButton("■  停止")
-        self.btn_start.setStyleSheet(
-            "QPushButton{background:#3B82F6;color:white;border:none;padding:6px 16px;"
-            "border-radius:8px;font-weight:600;}"
+    def _circle_btn(self, text: str, tip: str):
+        b = QPushButton(text)
+        b.setFixedSize(36, 36)
+        b.setToolTip(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setStyleSheet(
+            "QPushButton{border-radius:18px;background:#3B82F6;color:white;border:none;"
+            "font-size:15px;font-weight:600;}"
             "QPushButton:hover{background:#2563EB;}"
+            "QPushButton:pressed{background:#1D4ED8;}"
         )
-        self.btn_stop.setStyleSheet(
-            "QPushButton{background:#EF4444;color:white;border:none;padding:6px 16px;"
-            "border-radius:8px;font-weight:600;}"
-            "QPushButton:hover{background:#DC2626;}"
-        )
-        for b in (self.btn_import, self.btn_ping):
-            b.setStyleSheet(
-                "QPushButton{padding:6px 12px;border:1px solid #D1D5DB;border-radius:8px;background:white;}"
-                "QPushButton:hover{background:#F3F4F6;}"
-            )
-        lay.addWidget(self.btn_import)
-        lay.addWidget(self.btn_ping)
-        lay.addWidget(self.btn_start)
-        lay.addWidget(self.btn_stop)
-        self.btn_import.clicked.connect(self._on_import_local)
-        self.btn_ping.clicked.connect(self._on_ping)
-        self.btn_start.clicked.connect(self._on_start)
-        self.btn_stop.clicked.connect(self._on_stop)
-        return w
+        return b
 
     def _build_group_row(self) -> QWidget:
-        """第二排：分组 chips + 编辑 + + + 过滤器 + 列宽/测速按钮"""
         w = QWidget()
-        w.setStyleSheet("background:#FAFBFC;border-bottom:1px solid #E5E7EB;")
+        w.setStyleSheet("background:#F3F4F6;border-bottom:1px solid #E5E7EB;")
         lay = QHBoxLayout(w)
-        lay.setContentsMargins(10, 8, 10, 8)
-        lay.setSpacing(6)
+        lay.setContentsMargins(12, 8, 12, 8)
+        lay.setSpacing(8)
 
         self._grp_bar = QHBoxLayout()
         self._grp_bar.setSpacing(6)
         lay.addLayout(self._grp_bar)
-        self._rebuild_group_chips()
 
-        self.btn_edit_grp = QPushButton("✎")
-        self.btn_add_grp = QPushButton("＋")
-        for b in (self.btn_edit_grp, self.btn_add_grp):
-            b.setFixedSize(32, 32)
-            b.setStyleSheet(
-                "QPushButton{border-radius:16px;background:#3B82F6;color:white;font-weight:700;border:none;}"
-                "QPushButton:hover{background:#2563EB;}"
-            )
-        self.btn_edit_grp.setToolTip("编辑订阅分组")
-        self.btn_add_grp.setToolTip("添加订阅分组")
+        self.btn_edit_grp = self._circle_btn("✎", "编辑订阅分组")
+        self.btn_add_grp = self._circle_btn("＋", "添加订阅分组")
         self.btn_edit_grp.clicked.connect(self._on_group_settings)
         self.btn_add_grp.clicked.connect(self._on_add_group)
         lay.addWidget(self.btn_edit_grp)
@@ -400,25 +364,18 @@ class MainWindow(QMainWindow):
         self.ed_search = QLineEdit()
         self.ed_search.setPlaceholderText("过滤器，按回车执行")
         self.ed_search.setClearButtonEnabled(True)
-        self.ed_search.setMinimumWidth(160)
+        self.ed_search.setMinimumWidth(180)
         self.ed_search.setStyleSheet(
-            "QLineEdit{padding:6px 12px;border:1px solid #D1D5DB;border-radius:8px;background:white;}"
+            "QLineEdit{padding:7px 14px;border:1px solid #D1D5DB;border-radius:18px;"
+            "background:white;min-height:20px;}"
+            "QLineEdit:focus{border:1px solid #3B82F6;}"
         )
         self.ed_search.returnPressed.connect(self._on_search)
         lay.addWidget(self.ed_search, 1)
 
-        # 右侧三个圆钮：列宽 / 真延迟 / 测速
-        self.btn_colfit = QPushButton("⇔")
-        self.btn_latency = QPushButton("⚡")
-        self.btn_speed = QPushButton("↻")
-        tips = ("自动调整列宽", "一键测速真连接延迟", "一键多线程测速延迟和速度 (Ctrl+E)")
-        for b, t in zip((self.btn_colfit, self.btn_latency, self.btn_speed), tips):
-            b.setFixedSize(34, 34)
-            b.setToolTip(t)
-            b.setStyleSheet(
-                "QPushButton{border-radius:17px;background:#3B82F6;color:white;border:none;font-size:14px;}"
-                "QPushButton:hover{background:#2563EB;}"
-            )
+        self.btn_colfit = self._circle_btn("⇔", "自动调整列宽")
+        self.btn_latency = self._circle_btn("⚡", "一键测速真连接延迟")
+        self.btn_speed = self._circle_btn("↻", "一键多线程测速延迟和速度 (Ctrl+E)")
         self.btn_colfit.clicked.connect(self._autofit_columns)
         self.btn_latency.clicked.connect(self._on_ping)
         self.btn_speed.clicked.connect(self._on_ping)
@@ -426,21 +383,9 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.btn_latency)
         lay.addWidget(self.btn_speed)
 
-        # 订阅 URL（次要，放右）
-        self.ed_url = QLineEdit()
-        self.ed_url.setPlaceholderText("订阅 URL 或节点链接")
-        self.ed_url.setClearButtonEnabled(True)
-        self.ed_url.setMaximumWidth(220)
-        self.ed_url.setStyleSheet(
-            "QLineEdit{padding:6px 10px;border:1px solid #D1D5DB;border-radius:8px;background:white;}"
-        )
-        self.btn_load = QPushButton("加载")
-        self.btn_load.setStyleSheet(
-            "QPushButton{padding:6px 12px;border:1px solid #D1D5DB;border-radius:8px;background:white;}"
-        )
-        self.btn_load.clicked.connect(self._on_load_url)
-        lay.addWidget(self.ed_url)
-        lay.addWidget(self.btn_load)
+        self.ed_url = QLineEdit(); self.ed_url.hide()
+        self.btn_load = QPushButton(); self.btn_load.hide()
+        self._rebuild_group_chips()
         return w
 
     def _rebuild_group_chips(self):
@@ -452,11 +397,14 @@ class MainWindow(QMainWindow):
             btn = QPushButton(name)
             btn.setCheckable(True)
             btn.setChecked(name == self._active_group)
+            btn.setCursor(Qt.PointingHandCursor)
             btn.setStyleSheet(
-                "QPushButton{padding:4px 14px;border-radius:14px;border:1px solid #D1D5DB;background:white;}"
-                "QPushButton:checked{background:#3B82F6;color:white;border-color:#3B82F6;}"
+                "QPushButton{padding:6px 14px;border-radius:16px;border:1px solid #D1D5DB;"
+                "background:#FFFFFF;color:#374151;}"
+                "QPushButton:checked{background:#DBEAFE;color:#1D4ED8;border-color:#93C5FD;font-weight:600;}"
+                "QPushButton:hover{background:#F3F4F6;}"
             )
-            btn.clicked.connect(lambda checked, n=name: self._on_group_click(n))
+            btn.clicked.connect(lambda checked=False, n=name: self._on_group_click(n))
             self._grp_bar.addWidget(btn)
 
     def _on_group_click(self, name: str):
@@ -468,6 +416,7 @@ class MainWindow(QMainWindow):
         wrap = QWidget()
         lay = QVBoxLayout(wrap)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
         self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
             ["#", "类型", "别名", "地址", "端口", "传输协议", "TLS", "订阅分组", "延迟(ms)", "速度(MB/s)"]
@@ -479,9 +428,9 @@ class MainWindow(QMainWindow):
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
         self.table.setStyleSheet(
-            "QTableWidget{border:none;background:#FFFFFF;alternate-background-color:#F8FAFC;}"
-            "QHeaderView::section{background:#F1F5F9;padding:8px 6px;border:none;"
-            "border-bottom:1px solid #E2E8F0;font-weight:600;}"
+            "QTableWidget{border:none;background:#FFFFFF;alternate-background-color:#F9FAFB;}"
+            "QHeaderView::section{background:#F9FAFB;padding:9px 8px;border:none;"
+            "border-bottom:1px solid #E5E7EB;font-weight:600;color:#4B5563;}"
             "QTableWidget::item:selected{background:#3B82F6;color:white;}"
         )
         hdr = self.table.horizontalHeader()
@@ -494,85 +443,108 @@ class MainWindow(QMainWindow):
         self.table.setSortingEnabled(True)
         self.table.doubleClicked.connect(lambda *_: self._on_start())
         lay.addWidget(self.table)
-
-        # 日志（可拖高度，默认矮一点）
-        log_bar = QHBoxLayout()
-        log_bar.addWidget(QLabel("运行日志"))
-        log_bar.addStretch(1)
-        self.btn_copy_log = QPushButton("复制")
-        self.btn_clear_log = QPushButton("清空")
-        self.btn_open_logs = QPushButton("打开日志文件夹")
-        for b in (self.btn_copy_log, self.btn_clear_log, self.btn_open_logs):
-            b.setStyleSheet("QPushButton{padding:3px 10px;border:1px solid #D1D5DB;border-radius:6px;background:white;}")
-            log_bar.addWidget(b)
-        self.btn_copy_log.clicked.connect(self._copy_log)
-        self.btn_clear_log.clicked.connect(lambda: self.log.clear())
-        self.btn_open_logs.clicked.connect(self._open_log_dir)
-        lay.addLayout(log_bar)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumHeight(120)
+        self.log.setMaximumHeight(64)
         self.log.setStyleSheet(
-            "QTextEdit{font-family:Consolas,'Microsoft YaHei UI';background:#FAFAFA;"
-            "border:1px solid #E5E7EB;border-radius:6px;}"
+            "QTextEdit{font-family:Consolas,'Microsoft YaHei UI';font-size:12px;"
+            "background:#FAFAFA;border-top:1px solid #E5E7EB;border:none;border-top:1px solid #E5E7EB;}"
         )
         lay.addWidget(self.log)
         return wrap
 
     def _build_footer(self) -> QWidget:
-        """底部两行：端口/TUN/系统代理/路由/节点/流量"""
+        """底栏对标 v2rayN：左端口两行 + TUN + 系统代理 + 路由；右节点与流量两行"""
         foot = QWidget()
-        foot.setStyleSheet("background:#F5F6F8;border-top:1px solid #E5E7EB;")
-        v = QVBoxLayout(foot)
-        v.setContentsMargins(10, 6, 10, 6)
-        v.setSpacing(4)
+        foot.setStyleSheet("background:#F3F4F6;border-top:1px solid #E5E7EB;")
+        grid = QHBoxLayout(foot)
+        grid.setContentsMargins(12, 8, 12, 8)
+        grid.setSpacing(14)
 
-        row1 = QHBoxLayout()
-        self.sb_ports = QLabel("本地: socks:10808 / http:10809")
-        self.sb_lan = QLabel("局域网: 10808")
-        self.chk_tun = QCheckBox("启用 TUN")
+        left = QVBoxLayout(); left.setSpacing(2)
+        self.sb_ports = QLabel("本地:[mixed:10808]")
+        self.sb_lan = QLabel("局域网:[mixed:10808]")
+        for lb in (self.sb_ports, self.sb_lan):
+            lb.setStyleSheet("color:#4B5563;font-size:12px;")
+        left.addWidget(self.sb_ports)
+        left.addWidget(self.sb_lan)
+        grid.addLayout(left)
+
+        tun_box = QHBoxLayout()
+        tun_lab = QLabel("启用 Tun")
+        tun_lab.setStyleSheet("font-size:12px;color:#4B5563;")
+        tun_box.addWidget(tun_lab)
+        self.chk_tun = QCheckBox()
+        self.chk_tun.setStyleSheet(
+            "QCheckBox::indicator{width:42px;height:22px;border-radius:11px;}"
+            "QCheckBox::indicator:unchecked{background:#D1D5DB;}"
+            "QCheckBox::indicator:checked{background:#3B82F6;}"
+        )
+        tun_box.addWidget(self.chk_tun)
+        grid.addLayout(tun_box)
+
+        sp = QVBoxLayout(); sp.setSpacing(2)
+        sp.addWidget(QLabel("系统代理"))
         self.cmb_sysproxy = QComboBox()
         self.cmb_sysproxy.addItems(["清除系统代理", "自动配置系统代理", "PAC 模式", "不改变系统代理"])
-        self.cmb_route = QComboBox()
-        self.cmb_route.addItems(["全局", "白名单", "黑名单", "绕过大陆 (Whitelist)"])
-        for w in (self.sb_ports, self.sb_lan, self.chk_tun):
-            row1.addWidget(w)
-            row1.addSpacing(8)
-        row1.addWidget(QLabel("系统代理"))
-        row1.addWidget(self.cmb_sysproxy)
-        row1.addSpacing(8)
-        row1.addWidget(QLabel("路由"))
-        row1.addWidget(self.cmb_route)
-        row1.addStretch(1)
-        v.addLayout(row1)
+        self.cmb_sysproxy.setStyleSheet(
+            "QComboBox{padding:3px 8px;border:1px solid #D1D5DB;border-radius:4px;background:white;min-width:128px;}"
+        )
+        sp.addWidget(self.cmb_sysproxy)
+        grid.addLayout(sp)
 
-        row2 = QHBoxLayout()
-        self.lbl_status = QLabel("未运行")
-        self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
+        rt = QVBoxLayout(); rt.setSpacing(2)
+        rt.addWidget(QLabel("路由"))
+        self.cmb_route = QComboBox()
+        self.cmb_route.addItems(["全局", "白名单", "黑名单", "绕过大陆(Whitelist)"])
+        self.cmb_route.setCurrentIndex(3)
+        self.cmb_route.setStyleSheet(
+            "QComboBox{padding:3px 8px;border:1px solid #D1D5DB;border-radius:4px;background:white;min-width:150px;}"
+        )
+        rt.addWidget(self.cmb_route)
+        grid.addLayout(rt)
+
+        grid.addStretch(1)
+
+        mid = QVBoxLayout(); mid.setSpacing(2)
         self.sb_node = QLabel("当前节点: 无")
         self.sb_latency = QLabel("延迟: -")
-        self.sb_proxy_traf = QLabel("proxy: 0 B/s↑ | 0 B/s↓")
-        self.sb_direct_traf = QLabel("direct: 0 B/s↑ | 0 B/s↓")
-        self.sb_count = QLabel("节点: 0")
-        self.lbl_brand = QLabel(f"Orbit v{eng.APP_VERSION}")
-        for w in (self.lbl_brand, self.lbl_status, self.sb_node, self.sb_latency,
-                  self.sb_proxy_traf, self.sb_direct_traf):
-            row2.addWidget(w)
-            row2.addSpacing(10)
-        row2.addStretch(1)
-        row2.addWidget(self.sb_count)
-        v.addLayout(row2)
+        self.lbl_status = QLabel("未运行")
+        self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
+        mid.addWidget(self.sb_node)
+        rowm = QHBoxLayout()
+        rowm.addWidget(self.lbl_status)
+        rowm.addSpacing(8)
+        rowm.addWidget(self.sb_latency)
+        mid.addLayout(rowm)
+        grid.addLayout(mid)
 
-        # 兼容旧逻辑的隐藏控件
+        traf = QVBoxLayout(); traf.setSpacing(2)
+        self.sb_proxy_traf = QLabel("proxy : 0.0 B/s↑ | 0.0 B/s↓")
+        self.sb_direct_traf = QLabel("direct : 0.0 B/s↑ | 0.0 B/s↓")
+        self.sb_proxy_traf.setAlignment(Qt.AlignRight)
+        self.sb_direct_traf.setAlignment(Qt.AlignRight)
+        traf.addWidget(self.sb_proxy_traf)
+        traf.addWidget(self.sb_direct_traf)
+        grid.addLayout(traf)
+
+        self.sb_count = QLabel("节点: 0"); self.sb_count.hide()
+        self.lbl_brand = QLabel(f"Orbit v{eng.APP_VERSION}"); self.lbl_brand.hide()
+        self.sb_proxy = QLabel(""); self.sb_proxy.hide()
         self.chk_tray = QCheckBox("关闭到托盘"); self.chk_tray.setChecked(True); self.chk_tray.hide()
         self.chk_autostart = QCheckBox(); self.chk_autostart.hide()
         self.chk_autoconnect = QCheckBox(); self.chk_autoconnect.hide()
         self.chk_lan = QCheckBox(); self.chk_lan.hide()
         self.sp_socks = QSpinBox(); self.sp_socks.setRange(1024, 65535); self.sp_socks.setValue(10808); self.sp_socks.hide()
         self.sp_http = QSpinBox(); self.sp_http.setRange(1024, 65535); self.sp_http.setValue(10809); self.sp_http.hide()
-        self.sb_proxy = QLabel("")  # alias
-        self.sb_proxy.hide()
         return foot
+
+    def _prompt_load_url(self):
+        from PySide6.QtWidgets import QInputDialog
+        url, ok = QInputDialog.getText(self, "加载订阅", "订阅 URL 或节点链接：")
+        if ok and url.strip():
+            self.ed_url.setText(url.strip())
+            self._on_load_url()
 
     # ───────── 托盘 ─────────
     def _setup_tray_and_icons(self):
@@ -691,8 +663,8 @@ class MainWindow(QMainWindow):
         })
 
     def _apply_status(self):
-        self.sb_ports.setText(f"本地: socks:{self.socks_port} / http:{self.http_port}")
-        self.sb_lan.setText(f"局域网: {self.lan_port}")
+        self.sb_ports.setText(f"本地:[mixed:{self.socks_port}]")
+        self.sb_lan.setText(f"局域网:[mixed:{self.lan_port}]")
         if self.running:
             self.lbl_status.setText("运行中")
             self.lbl_status.setStyleSheet("color:#16A34A;font-weight:bold;")
@@ -901,9 +873,10 @@ class MainWindow(QMainWindow):
                 keys.append(it.data(Qt.UserRole))
         targets = [n for n in self.nodes if eng.node_key(n) in set(keys)] or list(self.nodes)
         self._ui_log(f"开始测速: {len(targets)} 个节点")
-        self.btn_ping.setEnabled(False)
-        self.btn_latency.setEnabled(False)
-        self.btn_speed.setEnabled(False)
+        for b in (getattr(self, "btn_ping", None), getattr(self, "btn_latency", None), getattr(self, "btn_speed", None)):
+            if b is not None:
+                try: b.setEnabled(False)
+                except Exception: pass
 
         class _W(QThread):
             progress = Signal(int, int)
@@ -941,9 +914,10 @@ class MainWindow(QMainWindow):
                     n["latency"] = mp[k]
             self._save_state()
             self._refresh_table()
-            self.btn_ping.setEnabled(True)
-            self.btn_latency.setEnabled(True)
-            self.btn_speed.setEnabled(True)
+            for b in (getattr(self, "btn_ping", None), getattr(self, "btn_latency", None), getattr(self, "btn_speed", None)):
+                if b is not None:
+                    try: b.setEnabled(True)
+                    except Exception: pass
             ok = sum(1 for n in nodes if isinstance(n.get("latency"), int) and n["latency"] >= 0)
             self._ui_log(f"测速完成: 成功 {ok}/{len(nodes)}")
             best = None
@@ -978,14 +952,18 @@ class MainWindow(QMainWindow):
         self.sb_latency.setText(f"延迟: {lat} ms" if isinstance(lat, int) and lat >= 0 else "延迟: -")
         self._ui_log(f"使用节点: [{node.get('protocol')}] {node.get('name')}")
         self.set_icon_state("connecting")
-        self.btn_start.setEnabled(False)
+        if getattr(self, "btn_start", None):
+            try: self.btn_start.setEnabled(False)
+            except Exception: pass
         self._start_worker = StartWorker(node, self.socks_port, self.http_port)
         self._start_worker.log.connect(lambda t, lv: self._log(t, lv))
         self._start_worker.done.connect(self._on_start_done)
         self._start_worker.start()
 
     def _on_start_done(self, ok: bool, msg: str):
-        self.btn_start.setEnabled(True)
+        if getattr(self, "btn_start", None):
+            try: self.btn_start.setEnabled(True)
+            except Exception: pass
         if ok:
             self.running = True
             self.proxy_proc = getattr(self._start_worker, "proc", None)
