@@ -301,10 +301,10 @@ jobs:
           [System.IO.File]::WriteAllText((Resolve-Path "main.py").Path, $py2, [System.Text.UTF8Encoding]::new($false))
           Select-String -Path main.py,engine.py -Pattern 'APP_VERSION' | Select-Object -First 3
 
-      - name: Build with PyInstaller (onedir)
+      - name: Build with PyInstaller (onedir, slim Qt)
         shell: cmd
         run: |
-          python -m PyInstaller --noconfirm --clean --log-level WARN --onedir --windowed --name Orbit --icon icons\orbit.ico --hidden-import=engine --collect-all PySide6 --add-data "icons;icons" main.py
+          python -m PyInstaller --noconfirm --clean --log-level WARN --onedir --windowed --name Orbit --icon icons\orbit.ico --hidden-import=engine --hidden-import=PySide6.QtCore --hidden-import=PySide6.QtGui --hidden-import=PySide6.QtWidgets --exclude-module=PySide6.QtWebEngine --exclude-module=PySide6.QtWebEngineCore --exclude-module=PySide6.QtWebEngineWidgets --exclude-module=PySide6.QtWebChannel --exclude-module=PySide6.Qt3DCore --exclude-module=PySide6.Qt3DRender --exclude-module=PySide6.Qt3DInput --exclude-module=PySide6.Qt3DLogic --exclude-module=PySide6.QtCharts --exclude-module=PySide6.QtDataVisualization --exclude-module=PySide6.QtPdf --exclude-module=PySide6.QtPdfWidgets --exclude-module=PySide6.QtMultimedia --exclude-module=PySide6.QtMultimediaWidgets --exclude-module=PySide6.QtBluetooth --exclude-module=PySide6.QtNfc --exclude-module=PySide6.QtPositioning --exclude-module=PySide6.QtSensors --exclude-module=PySide6.QtSerialPort --exclude-module=PySide6.QtQuick --exclude-module=PySide6.QtQuickWidgets --exclude-module=PySide6.QtQml --exclude-module=PySide6.QtRemoteObjects --exclude-module=PySide6.QtTextToSpeech --exclude-module=PySide6.QtHttpServer --exclude-module=PySide6.QtGraphs --add-data "icons;icons" main.py
 
       
       - name: Generate README from FEATURES
@@ -348,7 +348,8 @@ jobs:
           }
           if (Test-Path "core\hysteria.exe") {
             Copy-Item -Path "core\hysteria.exe" -Destination "$coreDir\hysteria.exe" -Force
-          } else {
+          }
+          if (-not (Test-Path "$coreDir\mihomo.exe")) {
             throw "缺少文件: mihomo.exe"
           }
 
@@ -356,6 +357,18 @@ jobs:
             if (-not (Test-Path "$coreDir\$f")) { throw "缺少文件: $f" }
           }
           Write-Host "已复制 xray.exe / geoip.dat / geosite.dat / wintun.dll / sing-box.exe / mihomo.exe"
+
+          # 体积明细（便于对比优化）
+          Write-Host "==== dist\\Orbit 体积明细 ===="
+          Get-ChildItem -Path $distDir -Recurse -File | Sort-Object Length -Descending | Select-Object -First 25 | ForEach-Object {
+            "{0,12:N0}  {1}" -f $_.Length, $_.FullName.Substring((Resolve-Path $distDir).Path.Length + 1)
+          }
+          $coreSum = (Get-ChildItem -Path $coreDir -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+          $qtSum = (Get-ChildItem -Path $distDir -Recurse -Include *.dll,*.pyd -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+          $total = (Get-ChildItem -Path $distDir -Recurse -File | Measure-Object Length -Sum).Sum
+          Write-Host ("core/ 合计: {0:N1} MB" -f ($coreSum/1MB))
+          Write-Host ("主要二进制合计: {0:N1} MB" -f ($qtSum/1MB))
+          Write-Host ("dist/Orbit 合计: {0:N1} MB" -f ($total/1MB))
 
           $zipPath = "dist\Orbit.zip"
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
