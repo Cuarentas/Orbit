@@ -330,11 +330,12 @@ class MainWindow(QMainWindow):
         self._group_meta = {}
 
         self._build_ui()
-        self._setup_tray_and_icons()
-        self._load_state()
         self._update_title()
         self.cmb_sysproxy.currentIndexChanged.connect(self._on_sysproxy_changed)
-        QTimer.singleShot(80, self._apply_status)
+        # 托盘与状态恢复延后，加快首屏
+        QTimer.singleShot(0, self._setup_tray_and_icons)
+        QTimer.singleShot(50, self._load_state)
+        QTimer.singleShot(100, self._apply_status)
 
     # ───────── 标题栏文案 ─────────
 
@@ -349,7 +350,9 @@ class MainWindow(QMainWindow):
     def showEvent(self, e):
         super().showEvent(e)
         try:
+            # 强制窗口圆角（Win11）
             import ctypes
+
             hwnd = int(self.winId())
             pref = ctypes.c_int(2)  # DWMWCP_ROUND
             ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
@@ -483,7 +486,7 @@ class MainWindow(QMainWindow):
         m_set.addAction("备份和还原", lambda: self._ui_log("备份还原后续接入"))
         m_set.addAction("打开存储所在的位置", self._open_app_dir)
 
-        m_help = mb.addMenu("❓  帮助")
+        m_help = mb.addMenu("？ 帮助")
         m_help.addAction("关于 Orbit", lambda: self._ui_log(f"Orbit v{eng.APP_VERSION}"))
         m_help.addAction("打开日志文件夹", self._open_log_dir)
 
@@ -885,19 +888,20 @@ class MainWindow(QMainWindow):
             self.activateWindow()
 
 
+    
     def _tray_set_proxy(self, idx: int):
-        """0清除 1自动 2PAC 3不改变"""
+        """0清除 1自动 2PAC 3不改变 — 必须真正停代理并改图标"""
+        mapping = {0: "清除", 1: "自动配置", 2: "PAC", 3: "不改变"}
+        keyword = mapping.get(idx, "清除")
         self.cmb_sysproxy.blockSignals(True)
-        if 0 <= idx < self.cmb_sysproxy.count():
-            # 按文本匹配更稳
-            mapping = {0: "清除", 1: "自动配置", 2: "PAC", 3: "不改变"}
-            key = mapping.get(idx, "")
-            for i in range(self.cmb_sysproxy.count()):
-                if key in self.cmb_sysproxy.itemText(i):
-                    self.cmb_sysproxy.setCurrentIndex(i)
-                    break
+        for i in range(self.cmb_sysproxy.count()):
+            if keyword in self.cmb_sysproxy.itemText(i):
+                self.cmb_sysproxy.setCurrentIndex(i)
+                break
         self.cmb_sysproxy.blockSignals(False)
+        # 直接执行与下拉相同的逻辑
         self._on_sysproxy_changed(self.cmb_sysproxy.currentIndex())
+
 
     def _tray_set_route(self, text: str):
         for i in range(self.cmb_route.count()):
@@ -1378,6 +1382,7 @@ class MainWindow(QMainWindow):
         self._merge_nodes(nodes)
         self._ui_log(f"导入完成，当前共 {len(self.nodes)} 节点")
 
+    
     def _on_load_url(self):
         url = self.ed_url.text().strip()
         if not url:
@@ -1386,7 +1391,7 @@ class MainWindow(QMainWindow):
         self._ui_log("正在拉取…")
         try:
             if url.startswith("http://") or url.startswith("https://"):
-                nodes = eng.fetch_subscription(url)  # 内部按 host 生成 在线:host
+                nodes = eng.fetch_subscription(url)
             else:
                 nodes = eng.parse_share_links(url)
                 for n in nodes:
@@ -1398,7 +1403,6 @@ class MainWindow(QMainWindow):
         if not nodes:
             self._ui_log("未解析到节点", "WARN")
             return
-        # 跳到本次导入的分组
         new_g = None
         for n in nodes:
             new_g = str(n.get("_group") or n.get("group") or "") or new_g
@@ -1409,6 +1413,7 @@ class MainWindow(QMainWindow):
             self._refresh_table()
         self.ed_url.clear()
         self._ui_log(f"加载完成，当前共 {len(self.nodes)} 节点 → 分组「{new_g or '默认'}」")
+
 
     def _merge_nodes(self, nodes: list):
         exist = {eng.node_key(n) for n in self.nodes}
@@ -1534,6 +1539,7 @@ class MainWindow(QMainWindow):
         if alias not in self._groups:
             self._groups.append(alias)
 
+        # 按 sort 数字重排分组（小在前）
         self._group_meta[alias] = {
             "url": url,
             "auto_update": chk_upd.isChecked(),
@@ -1544,6 +1550,14 @@ class MainWindow(QMainWindow):
             "sort": sp_sort.value(),
         }
 
+        # 按 meta.sort 重排 self._groups（「所有」置顶）
+        try:
+            others = [g for g in self._groups if g != "所有"]
+            others.sort(key=lambda g: int((self._group_meta.get(g) or {}).get("sort") or 0))
+            self._groups = ["所有"] + others
+            self._rebuild_group_chips()
+        except Exception:
+            pass
         if url.startswith("http://") or url.startswith("https://"):
             self._ui_log(f"正在拉取订阅 → 分组「{alias}」…")
             try:
@@ -1599,39 +1613,77 @@ class MainWindow(QMainWindow):
     def _restart_as_admin(self):
         self._ui_log("请右键以管理员身份运行 Orbit（自动提权后续接入）", "WARN")
 
-    def _on_sysproxy_changed(self, idx: int):
-        """0清除 1自动配置系统代理 2PAC 3不改变 — 对标 v2rayN"""
+    
+    def _on_sysproxy_changed(self, idx: int = 0):
+        """0清除 1自动配置 2PAC 3不改变"""
         text = self.cmb_sysproxy.currentText()
         if "清除" in text:
-            if self.running:
-                self._on_stop()
-            else:
-                try:
-                    eng.set_windows_proxy(False, self.socks_port, self.http_port)
-                except Exception:
-                    pass
+            # 真正停止核心 + 清注册表 + 图标回到未连接
+            try:
+                if getattr(self, "proxy_proc", None) and self.proxy_proc.poll() is None:
+                    self.proxy_proc.terminate()
+                    try:
+                        self.proxy_proc.wait(timeout=2)
+                    except Exception:
+                        try:
+                            self.proxy_proc.kill()
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            self.proxy_proc = None
+            self.running = False
+            try:
+                eng.set_windows_proxy(False, self.socks_port, self.http_port)
+            except Exception as e:
+                self._ui_log(f"清除代理失败: {e}", "WARN")
+            try:
+                self.lbl_status.setText("未运行")
+                self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
+            except Exception:
+                pass
+            self.set_icon_state("disconnected")
+            # 停止后恢复默认端口
+            try:
+                self.socks_port, self.http_port = 10808, 10809
+                self.lan_port = 10808
+                if hasattr(self, "sp_socks"):
+                    self.sp_socks.blockSignals(True)
+                    self.sp_socks.setValue(10808)
+                    self.sp_socks.blockSignals(False)
+                if hasattr(self, "sp_http"):
+                    self.sp_http.blockSignals(True)
+                    self.sp_http.setValue(10809)
+                    self.sp_http.blockSignals(False)
+            except Exception:
+                pass
             self._ui_log("已清除系统代理，代理已停止")
-        elif "自动配置" in text or "系统代理" == text:
+            self._apply_status()
+        elif "自动配置" in text or text.strip() == "系统代理":
+            node = self._selected_node() or self.current_node
+            if not node:
+                self._ui_log("请先选择节点再设置系统代理", "WARN")
+                self.cmb_sysproxy.blockSignals(True)
+                for i in range(self.cmb_sysproxy.count()):
+                    if "清除" in self.cmb_sysproxy.itemText(i):
+                        self.cmb_sysproxy.setCurrentIndex(i)
+                        break
+                self.cmb_sysproxy.blockSignals(False)
+                return
+            self.current_node = node
             if not self.running:
-                node = self._selected_node() or self.current_node
-                if not node:
-                    self._ui_log("请先选择节点再设置系统代理", "WARN")
-                    # 回退到清除以免误导
-                    self.cmb_sysproxy.blockSignals(True)
-                    self.cmb_sysproxy.setCurrentIndex(0)
-                    self.cmb_sysproxy.blockSignals(False)
-                    return
                 self._on_start()
             else:
                 try:
                     eng.set_windows_proxy(True, self.socks_port, self.http_port)
-                    self._ui_log("系统代理已设置")
+                    self._ui_log(f"系统代理已设置 127.0.0.1:{self.http_port}")
                 except Exception as e:
                     self._ui_log(f"设置系统代理失败: {e}", "ERROR")
         elif "PAC" in text:
-            self._ui_log("PAC 模式后续接入", "WARN")
+            self._ui_log("PAC 模式：框架已选中（完整 PAC 文件后续版本）")
         else:
-            self._ui_log("不改变系统代理")
+            # 不改变系统代理：不停核心，只不写注册表
+            self._ui_log("不改变系统代理（核心若在运行则保持）")
 
 
     def _add_node_from_dialog(self, data: dict):

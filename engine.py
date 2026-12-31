@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.15"
+APP_VERSION = "0.1.16"
 APP_NAME = "Orbit"
 
 def get_base_dir() -> Path:
@@ -280,8 +280,9 @@ def find_core_exe(name: str) -> Optional[Path]:
     return None
 
 
+
 def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 10809, allow_lan: bool = False) -> dict:
-    """生成 Xray 配置：经典 vnext/servers 结构（兼容 Xray 1.8~26.x），支持 xhttp/ws/grpc/tcp + reality/tls。"""
+    """Xray 26.12+：出站必须用扁平 settings（address/port/…），禁止 vnext / servers。"""
     listen = "0.0.0.0" if allow_lan else "127.0.0.1"
     proto = (node.get("protocol") or "").lower()
     if proto in ("ss", "shadowsocks"):
@@ -293,17 +294,20 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
     except Exception:
         port = 443
 
-    # ---- streamSettings ----
     net = str(node.get("network") or node.get("net") or node.get("transport") or "tcp").lower()
     if net in ("http", "h2"):
         net = "h2"
+    if net == "splithttp":
+        net = "xhttp"
     stream: Dict[str, Any] = {"network": net}
 
     tls_raw = str(node.get("tls") or node.get("security") or "").lower()
     sni = str(node.get("sni") or node.get("host") or address or "")
     fp = str(node.get("fp") or node.get("fingerprint") or "chrome")
+    path = str(node.get("path") or node.get("serviceName") or "/")
+    host = str(node.get("host") or node.get("sni") or "")
 
-    if tls_raw == "reality" or (node.get("pbk") and tls_raw != "none"):
+    if tls_raw == "reality" or (node.get("pbk") and tls_raw not in ("none", "tls", "")):
         stream["security"] = "reality"
         stream["realitySettings"] = {
             "serverName": sni,
@@ -316,14 +320,10 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
         stream["security"] = "tls"
         stream["tlsSettings"] = {
             "serverName": sni,
-            "allowInsecure": bool(node.get("allowInsecure") or node.get("insecure") or False),
             "fingerprint": fp,
         }
     else:
         stream["security"] = "none"
-
-    path = str(node.get("path") or node.get("serviceName") or "/")
-    host = str(node.get("host") or node.get("sni") or "")
 
     if net == "ws":
         ws: Dict[str, Any] = {"path": path or "/"}
@@ -331,8 +331,7 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
             ws["host"] = host
             ws["headers"] = {"Host": host}
         stream["wsSettings"] = ws
-    elif net in ("xhttp", "splithttp"):
-        stream["network"] = "xhttp"
+    elif net == "xhttp":
         xh: Dict[str, Any] = {"path": path or "/", "mode": str(node.get("mode") or "auto")}
         if host:
             xh["host"] = host
@@ -340,7 +339,6 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
     elif net == "grpc":
         stream["grpcSettings"] = {
             "serviceName": path if path != "/" else str(node.get("serviceName") or ""),
-            "multiMode": bool(node.get("multiMode") or False),
         }
     elif net == "h2":
         stream["httpSettings"] = {
@@ -348,7 +346,7 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
             "host": [host] if host else [],
         }
     elif net == "tcp":
-        if node.get("headerType") == "http" or node.get("type") == "http":
+        if str(node.get("headerType") or node.get("type") or "") == "http":
             stream["tcpSettings"] = {
                 "header": {
                     "type": "http",
@@ -359,72 +357,65 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
                 }
             }
 
-    # ---- outbound (经典结构) ----
-    outbound: Dict[str, Any] = {"tag": "proxy", "protocol": proto, "streamSettings": stream}
+    # ---- 扁平 outbound settings（Xray 26 强制）----
+    outbound: Dict[str, Any] = {"tag": "proxy", "protocol": proto}
 
     if proto == "vmess":
         outbound["settings"] = {
-            "vnext": [{
-                "address": address,
-                "port": port,
-                "users": [{
-                    "id": str(node.get("uuid") or node.get("id") or ""),
-                    "alterId": int(node.get("alterId") or node.get("aid") or 0),
-                    "security": str(node.get("security") or node.get("scy") or "auto"),
-                }],
-            }]
+            "address": address,
+            "port": port,
+            "id": str(node.get("uuid") or node.get("id") or ""),
+            "alterId": int(node.get("alterId") or node.get("aid") or 0),
+            "security": str(node.get("scy") or node.get("security") or "auto"),
         }
+        outbound["streamSettings"] = stream
     elif proto == "vless":
-        user: Dict[str, Any] = {
+        settings: Dict[str, Any] = {
+            "address": address,
+            "port": port,
             "id": str(node.get("uuid") or node.get("id") or ""),
             "encryption": "none",
         }
-        flow = node.get("flow")
-        if flow:
-            user["flow"] = flow
-        outbound["settings"] = {
-            "vnext": [{
-                "address": address,
-                "port": port,
-                "users": [user],
-            }]
-        }
+        if node.get("flow"):
+            settings["flow"] = node.get("flow")
+        outbound["settings"] = settings
+        outbound["streamSettings"] = stream
     elif proto == "trojan":
         outbound["settings"] = {
-            "servers": [{
-                "address": address,
-                "port": port,
-                "password": str(node.get("password") or node.get("uuid") or ""),
-            }]
+            "address": address,
+            "port": port,
+            "password": str(node.get("password") or node.get("uuid") or ""),
         }
+        outbound["streamSettings"] = stream
     elif proto == "shadowsocks":
         outbound["settings"] = {
-            "servers": [{
-                "address": address,
-                "port": port,
-                "method": str(node.get("method") or "aes-128-gcm"),
-                "password": str(node.get("password") or ""),
-            }]
+            "address": address,
+            "port": port,
+            "method": str(node.get("method") or "aes-128-gcm"),
+            "password": str(node.get("password") or ""),
         }
-        outbound["streamSettings"] = {"network": "tcp"}
+        # ss 通常无额外 stream
+        outbound["streamSettings"] = {"network": "tcp", "security": "none"}
     elif proto == "socks":
-        srv: Dict[str, Any] = {"address": address, "port": int(node.get("port") or 1080)}
+        settings = {
+            "address": address,
+            "port": int(node.get("port") or 1080),
+        }
         if node.get("user") or node.get("password"):
-            srv["users"] = [{
-                "user": str(node.get("user") or ""),
-                "pass": str(node.get("password") or ""),
-            }]
-        outbound["settings"] = {"servers": [srv]}
-        outbound["streamSettings"] = {"network": "tcp"}
+            settings["user"] = str(node.get("user") or "")
+            settings["pass"] = str(node.get("password") or "")
+        outbound["settings"] = settings
+        outbound["streamSettings"] = {"network": "tcp", "security": "none"}
     elif proto == "http":
-        srv = {"address": address, "port": int(node.get("port") or 80)}
+        settings = {
+            "address": address,
+            "port": int(node.get("port") or 80),
+        }
         if node.get("user") or node.get("password"):
-            srv["users"] = [{
-                "user": str(node.get("user") or ""),
-                "pass": str(node.get("password") or ""),
-            }]
-        outbound["settings"] = {"servers": [srv]}
-        outbound["streamSettings"] = {"network": "tcp"}
+            settings["user"] = str(node.get("user") or "")
+            settings["pass"] = str(node.get("password") or "")
+        outbound["settings"] = settings
+        outbound["streamSettings"] = {"network": "tcp", "security": "none"}
     else:
         outbound = {"tag": "proxy", "protocol": "freedom", "settings": {}}
 
@@ -433,20 +424,10 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
         "rules": [
             {"type": "field", "outboundTag": "direct", "ip": ["geoip:private"]},
             {"type": "field", "outboundTag": "direct", "domain": ["geosite:private"]},
+            {"type": "field", "outboundTag": "direct", "domain": ["geosite:cn"]},
+            {"type": "field", "outboundTag": "direct", "ip": ["geoip:cn"]},
         ],
     }
-    # 绕过大陆时追加（由调用方可再改；默认直连国内可减少国内卡顿）
-    if node.get("_route") == "whitelist" or True:
-        routing["rules"].append({
-            "type": "field",
-            "outboundTag": "direct",
-            "domain": ["geosite:cn"],
-        })
-        routing["rules"].append({
-            "type": "field",
-            "outboundTag": "direct",
-            "ip": ["geoip:cn"],
-        })
 
     return {
         "log": {"loglevel": "warning"},
@@ -475,7 +456,6 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
         ],
         "routing": routing,
     }
-
 
 
 def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10809) -> str:
