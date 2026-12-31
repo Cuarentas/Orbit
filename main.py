@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import traceback
 from pathlib import Path
 from typing import List, Optional
@@ -330,7 +331,18 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(80, self._apply_status)
 
     # ───────── 标题栏文案 ─────────
+    def showEvent(self, e):
+        super().showEvent(e)
+        try:
+            import ctypes
+            hwnd = int(self.winId())
+            pref = ctypes.c_int(2)  # DWMWCP_ROUND
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+        except Exception:
+            pass
+
     def _update_title(self):
+
         admin = " · 以管理员身份运行" if self._is_admin() else ""
         core = self._core_ver_text()
         self.setWindowTitle(f"Orbit v{eng.APP_VERSION}{admin}{core}")
@@ -368,6 +380,18 @@ class MainWindow(QMainWindow):
 
     # ───────── 主布局 ─────────
     def _build_ui(self):
+        self.setStyleSheet(
+            "QMainWindow{background:#F3F4F6;}"
+            "QPushButton{border-radius:8px;}"
+            "QLineEdit{border-radius:10px;}"
+            "QComboBox{border-radius:8px;padding:4px 8px;}"
+            "QTableWidget{border:1px solid #E5E7EB;border-radius:8px;background:white;gridline-color:#E5E7EB;}"
+            "QTextEdit{border-radius:8px;}"
+            "QFrame{border-radius:8px;}"
+            "QHeaderView::section{background:#F9FAFB;padding:6px 8px;border:none;"
+            "border-right:1px solid #E5E7EB;border-bottom:1px solid #E5E7EB;font-weight:600;color:#4B5563;}"
+        )
+
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
@@ -440,42 +464,47 @@ class MainWindow(QMainWindow):
         m_set.addAction("备份和还原", lambda: self._ui_log("备份还原后续接入"))
         m_set.addAction("打开存储所在的位置", self._open_app_dir)
 
-        m_help = mb.addMenu("❓  帮助")
+        m_help = mb.addMenu("帮助")
         m_help.addAction("关于 Orbit", lambda: self._ui_log(f"Orbit v{eng.APP_VERSION}"))
         m_help.addAction("打开日志文件夹", self._open_log_dir)
 
-        mb.addAction("↻  重启服务").triggered.connect(self._on_restart_core)
+        mb.addAction("⟳  重启服务").triggered.connect(self._on_restart_core)
         mb.addAction("✕  关闭").triggered.connect(self.close)
 
-        m_more = mb.addMenu("⋮")
+        m_more = mb.addMenu("···")
         for label in ("主题", "颜色", "字体大小", "语言（需重启）  简体中文"):
             m_more.addAction(label, lambda: self._ui_log("外观选项后续接入"))
 
+
     def _circle_btn(self, kind: str, tip: str):
         b = QPushButton()
-        b.setFixedSize(28, 28)
-        b.setIcon(_make_tool_icon(kind, 14, "#374151"))
-        b.setIconSize(QSize(14, 14))
+        b.setFixedSize(30, 30)
+        b.setIcon(_make_tool_icon(kind, 15, "#1F2937"))
+        b.setIconSize(QSize(15, 15))
         b.setToolTip(tip)
         b.setCursor(Qt.PointingHandCursor)
+        b.setFlat(True)
         b.setStyleSheet(
-            "QPushButton{border-radius:14px;background:#DBEAFE;border:none;}"
+            "QPushButton{border-radius:15px;background:#DBEAFE;border:none;"
+            "padding:0;margin:0;min-width:30px;max-width:30px;min-height:30px;max-height:30px;}"
             "QPushButton:hover{background:#BFDBFE;}"
             "QPushButton:pressed{background:#93C5FD;}"
         )
         return b
 
+
     def _build_group_row(self) -> QWidget:
         w = QWidget()
         w.setStyleSheet("background:#F3F4F6;border-bottom:1px solid #E5E7EB;")
         lay = QHBoxLayout(w)
-        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setContentsMargins(8, 6, 8, 6)
         lay.setSpacing(6)
 
-        self._grp_bar = QHBoxLayout()
-        self._grp_bar.setSpacing(4)
-        self._grp_bar.setContentsMargins(0, 0, 0, 0)
-        lay.addLayout(self._grp_bar, 0)
+        # 分组多排容器（订阅多时自动换行）
+        self._grp_outer = QVBoxLayout()
+        self._grp_outer.setSpacing(4)
+        self._grp_outer.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(self._grp_outer, 1)
 
         self.btn_edit_grp = self._circle_btn("pencil", "编辑订阅分组")
         self.btn_add_grp = self._circle_btn("plus", "添加订阅分组")
@@ -497,47 +526,72 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.ed_search)
 
         self.btn_colfit = self._circle_btn("fit", "自动调整列宽")
-        self.btn_latency = self._circle_btn("bolt", "一键测速真连接延迟")
-        self.btn_speed = self._circle_btn("gauge", "一键多线程测速延迟和速度 (Ctrl+E)")
+        self.btn_latency = self._circle_btn("bolt", "测速：当前选中的单个节点")
+        self.btn_speed = self._circle_btn("gauge", "测速：当前订阅分组全部节点（多线程）")
         self.btn_colfit.clicked.connect(self._autofit_columns)
-        self.btn_latency.clicked.connect(self._on_ping)
-        self.btn_speed.clicked.connect(self._on_ping)
+        self.btn_latency.clicked.connect(self._on_ping_one)
+        self.btn_speed.clicked.connect(self._on_ping_group)
         lay.addWidget(self.btn_colfit)
         lay.addWidget(self.btn_latency)
         lay.addWidget(self.btn_speed)
-        lay.addStretch(1)
 
         self.ed_url = QLineEdit(); self.ed_url.hide()
         self.btn_load = QPushButton(); self.btn_load.hide()
         self._rebuild_group_chips()
         return w
 
+
     def _rebuild_group_chips(self):
-        while self._grp_bar.count():
-            item = self._grp_bar.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        outer = getattr(self, "_grp_outer", None)
+        if outer is None:
+            return
+        while outer.count():
+            item = outer.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+            elif item.layout():
+                lay = item.layout()
+                while lay.count():
+                    it2 = lay.takeAt(0)
+                    if it2.widget():
+                        it2.widget().deleteLater()
+        row_lay = None
+        count_in_row = 0
+        max_per_row = 5
         for name in self._groups:
-            btn = QPushButton(name)
+            if row_lay is None or count_in_row >= max_per_row:
+                row_w = QWidget()
+                row_w.setStyleSheet("background:transparent;")
+                row_lay = QHBoxLayout(row_w)
+                row_lay.setContentsMargins(0, 0, 0, 0)
+                row_lay.setSpacing(4)
+                outer.addWidget(row_w)
+                count_in_row = 0
+            btn = QPushButton()
             btn.setCheckable(True)
             btn.setChecked(name == self._active_group)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-            # 短名称显示：本地前缀缩短
             display = name
             if name.startswith("本地:"):
                 display = name[3:] or name
+            if len(display) > 14:
+                display = display[:6] + "…" + display[-5:]
             btn.setText(display)
+            btn.setToolTip(name)
             btn.setStyleSheet(
                 "QPushButton{padding:4px 12px;border-radius:14px;border:1px solid #E5E7EB;"
                 "background:#FFFFFF;color:#4B5563;font-size:12px;}"
                 "QPushButton:checked{background:#DBEAFE;color:#1D4ED8;border-color:#93C5FD;}"
                 "QPushButton:hover{background:#F9FAFB;}"
             )
-            # 用 property 存真实组名
             btn.setProperty("group_name", name)
             btn.clicked.connect(lambda checked=False, n=name: self._on_group_click(n))
-            self._grp_bar.addWidget(btn)
+            row_lay.addWidget(btn)
+            count_in_row += 1
+        if row_lay is not None:
+            row_lay.addStretch(1)
 
     def _on_group_click(self, name: str):
         self._active_group = name
@@ -951,6 +1005,133 @@ class MainWindow(QMainWindow):
             self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
         self._update_title()
 
+
+    def _on_ping_one(self):
+        """闪电：只测当前选中的一个节点"""
+        node = self._selected_node()
+        if not node:
+            self._ui_log("请先选中一个节点再测速", "WARN")
+            return
+        self._run_ping([node], select_best=True)
+
+    def _on_ping_group(self):
+        """仪表盘：测当前分组全部节点（多线程）"""
+        if not self.nodes:
+            self._ui_log("没有节点可测速", "WARN")
+            return
+        if self._active_group == "所有":
+            targets = list(self.nodes)
+        else:
+            targets = [n for n in self.nodes if str(n.get("_group") or n.get("group") or "") == self._active_group]
+        if not targets:
+            self._ui_log("当前分组没有节点", "WARN")
+            return
+        self._run_ping(targets, select_best=True)
+
+    def _run_ping(self, targets: list, select_best: bool = True):
+        self._ui_log(f"开始测速: {len(targets)} 个节点（并发）")
+        for b in (getattr(self, "btn_latency", None), getattr(self, "btn_speed", None)):
+            if b is not None:
+                try:
+                    b.setEnabled(False)
+                except Exception:
+                    pass
+
+        class _W(QThread):
+            progress = Signal(int, int)
+            finished_ok = Signal(list)
+
+            def __init__(self, nodes):
+                super().__init__()
+                self.nodes = nodes
+
+            def run(self):
+                total = len(self.nodes)
+                out = [None] * total
+                done = 0
+                workers = min(32, max(8, total))
+
+                def _one(idx_n):
+                    idx, n = idx_n
+                    try:
+                        ms = eng.ping_node(n, timeout=3.0)
+                    except Exception:
+                        ms = -1
+                    nn = dict(n)
+                    nn["latency"] = ms
+                    return idx, nn
+
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    futs = [ex.submit(_one, (i, n)) for i, n in enumerate(self.nodes)]
+                    for fut in as_completed(futs):
+                        idx, nn = fut.result()
+                        out[idx] = nn
+                        done += 1
+                        if done % 10 == 0 or done == total:
+                            self.progress.emit(done, total)
+                self.finished_ok.emit([x for x in out if x is not None])
+
+        self._ping_worker = _W(targets)
+
+        def on_prog(a, b):
+            self._ui_log(f"测速进度 {a}/{b}")
+
+        def on_done(nodes):
+            mp = {eng.node_key(n): n.get("latency") for n in nodes}
+            for n in self.nodes:
+                k = eng.node_key(n)
+                if k in mp:
+                    n["latency"] = mp[k]
+            try:
+                self._save_state()
+            except Exception:
+                pass
+            for b in (getattr(self, "btn_latency", None), getattr(self, "btn_speed", None)):
+                if b is not None:
+                    try:
+                        b.setEnabled(True)
+                    except Exception:
+                        pass
+            ok = sum(1 for n in nodes if isinstance(n.get("latency"), int) and n["latency"] >= 0)
+            self._ui_log(f"测速完成: 成功 {ok}/{len(nodes)}")
+            best = None
+            for n in nodes:
+                lat = n.get("latency")
+                if isinstance(lat, int) and lat >= 0:
+                    if best is None or lat < best.get("latency", 10**9):
+                        best = n
+            if best is not None and select_best:
+                self._ui_log(f"最低延迟: {best.get('name')} ({best.get('latency')}ms)")
+                g = str(best.get("_group") or best.get("group") or "")
+                if g and g in getattr(self, "_groups", []):
+                    self._active_group = g
+                    self._rebuild_group_chips()
+                self.current_node = best
+                self._refresh_table()
+                self._select_node_in_table(best)
+                if hasattr(self, "sb_node"):
+                    self.sb_node.setText(f"当前节点: {best.get('name') or best.get('address')}")
+            else:
+                self._refresh_table()
+
+        self._ping_worker.progress.connect(on_prog)
+        self._ping_worker.finished_ok.connect(on_done)
+        self._ping_worker.start()
+
+    def _select_node_in_table(self, node: dict):
+        key = eng.node_key(node)
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 0)
+            if it and it.data(Qt.UserRole) == key:
+                self.table.selectRow(r)
+                self.table.scrollToItem(it)
+                for c in range(self.table.columnCount()):
+                    cell = self.table.item(r, c)
+                    if cell:
+                        cell.setBackground(QColor("#DBEAFE"))
+                break
+
+
     def _refresh_table(self, filter_kw: str = None):
         kw = (filter_kw if filter_kw is not None else self.ed_search.text()).strip().lower()
         self.table.setSortingEnabled(False)
@@ -1000,13 +1181,25 @@ class MainWindow(QMainWindow):
                 str(n.get("total_traffic") or "-"),
             ]
             for col, v in enumerate(vals):
-                item = QTableWidgetItem(v)
-                if col == 8 and isinstance(lat, int) and 0 <= lat < 200:
-                    item.setForeground(QColor("#16A34A"))
-                elif col == 8 and lat == -1:
-                    item.setForeground(QColor("#DC2626"))
+                item = QTableWidgetItem(str(v))
+                item.setData(Qt.UserRole, eng.node_key(n))
+                if col == 0:
+                    item.setData(Qt.EditRole, shown + 1)
+                elif col == 4:
+                    try:
+                        item.setData(Qt.EditRole, int(n.get("port") or 0))
+                    except Exception:
+                        item.setData(Qt.EditRole, 0)
+                elif col == 8:
+                    if isinstance(lat, int) and lat >= 0:
+                        item.setData(Qt.EditRole, lat)
+                        if lat < 200:
+                            item.setForeground(QColor("#16A34A"))
+                    else:
+                        item.setData(Qt.EditRole, 10**9)  # 超时排后
+                        if lat == -1:
+                            item.setForeground(QColor("#DC2626"))
                 self.table.setItem(row, col, item)
-            self.table.item(row, 0).setData(Qt.UserRole, eng.node_key(n))
             shown += 1
         self.table.setSortingEnabled(True)
         self._renumber_rows()
@@ -1262,81 +1455,6 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(400, self._on_start)
         else:
             self._ui_log("当前未运行")
-
-    def _on_ping(self):
-        if not self.nodes:
-            self._ui_log("没有节点可测速", "WARN")
-            return
-        keys = []
-        for r in range(self.table.rowCount()):
-            it = self.table.item(r, 0)
-            if it:
-                keys.append(it.data(Qt.UserRole))
-        targets = [n for n in self.nodes if eng.node_key(n) in set(keys)] or list(self.nodes)
-        self._ui_log(f"开始测速: {len(targets)} 个节点")
-        for b in (getattr(self, "btn_ping", None), getattr(self, "btn_latency", None), getattr(self, "btn_speed", None)):
-            if b is not None:
-                try: b.setEnabled(False)
-                except Exception: pass
-
-        class _W(QThread):
-            progress = Signal(int, int)
-            finished_ok = Signal(list)
-
-            def __init__(self, nodes):
-                super().__init__()
-                self.nodes = nodes
-
-            def run(self):
-                out = []
-                total = len(self.nodes)
-                for i, n in enumerate(self.nodes):
-                    try:
-                        ms = eng.ping_node(n, timeout=3.0)
-                    except Exception:
-                        ms = -1
-                    nn = dict(n)
-                    nn["latency"] = ms
-                    out.append(nn)
-                    if (i + 1) % 10 == 0 or i + 1 == total:
-                        self.progress.emit(i + 1, total)
-                self.finished_ok.emit(out)
-
-        self._ping_worker = _W(targets)
-
-        def on_prog(a, b):
-            self._ui_log(f"测速进度 {a}/{b}")
-
-        def on_done(nodes):
-            mp = {eng.node_key(n): n.get("latency") for n in nodes}
-            for n in self.nodes:
-                k = eng.node_key(n)
-                if k in mp:
-                    n["latency"] = mp[k]
-            self._save_state()
-            self._refresh_table()
-            for b in (getattr(self, "btn_ping", None), getattr(self, "btn_latency", None), getattr(self, "btn_speed", None)):
-                if b is not None:
-                    try: b.setEnabled(True)
-                    except Exception: pass
-            ok = sum(1 for n in nodes if isinstance(n.get("latency"), int) and n["latency"] >= 0)
-            self._ui_log(f"测速完成: 成功 {ok}/{len(nodes)}")
-            best = None
-            for n in nodes:
-                lat = n.get("latency")
-                if isinstance(lat, int) and lat >= 0:
-                    if best is None or lat < best.get("latency", 10**9):
-                        best = n
-            if best:
-                self.current_node = self._find_node_by_key(eng.node_key(best)) or best
-                self.sb_node.setText(f"当前节点: {best.get('name') or best.get('address')}")
-                self.sb_latency.setText(f"延迟: {best.get('latency')} ms | 真连: {best.get('latency')} ms")
-                self._ui_log(f"最低延迟: {best.get('name')} ({best.get('latency')}ms)")
-
-        self._ping_worker.progress.connect(on_prog)
-        self._ping_worker.finished_ok.connect(on_done)
-        self._ping_worker.start()
-
 
     def _on_node_dblclick(self, *args):
         """双击：选中节点；若系统代理已是「自动配置」则启动，否则仅选中并提示"""
