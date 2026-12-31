@@ -372,6 +372,8 @@ class MainWindow(QMainWindow):
         self.cmb_sysproxy.currentIndexChanged.connect(self._on_sysproxy_changed)
         # 托盘与状态恢复延后，加快首屏
         QTimer.singleShot(10, self._setup_tray_and_icons)
+        QTimer.singleShot(30, self._apply_win_round)
+        QTimer.singleShot(80, lambda: self.set_icon_state("disconnected"))
         QTimer.singleShot(50, lambda: self.set_icon_state("disconnected"))
         QTimer.singleShot(80, lambda: (self._load_state(), self._apply_status()))
 
@@ -1014,6 +1016,31 @@ class MainWindow(QMainWindow):
         self.tray.setIcon(icon)
         self.setWindowIcon(icon)
 
+    
+    def _apply_win_round(self):
+        try:
+            import ctypes
+            from ctypes import wintypes
+            hwnd = int(self.winId())
+            DWMWA_WINDOW_CORNER_PREFERENCE = 33
+            DWMWCP_ROUND = 2
+            pref = ctypes.c_int(DWMWCP_ROUND)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                wintypes.HWND(hwnd), DWMWA_WINDOW_CORNER_PREFERENCE,
+                ctypes.byref(pref), ctypes.sizeof(pref)
+            )
+        except Exception:
+            pass
+        try:
+            self.setStyleSheet((self.styleSheet() or "") + """
+                QPushButton,QToolButton,QLineEdit,QComboBox,QFrame,QGroupBox,QTextEdit {
+                    border-radius: 8px;
+                }
+                QHeaderView::section { border-radius: 4px; }
+            """)
+        except Exception:
+            pass
+
     def set_icon_state(self, state: str):
         """使用你设计的五角星图标（icons/logo-*.png），透明底，不画简单圆。"""
         self._icon_state = state
@@ -1270,11 +1297,11 @@ class MainWindow(QMainWindow):
             self.lbl_status.setStyleSheet("color:#16A34A;font-weight:bold;")
         else:
             self.lbl_status.setText("未运行")
-        try:
-            self.set_icon_state("disconnected")
-        except Exception:
-            pass
             self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
+            try:
+                self.set_icon_state("disconnected")
+            except Exception:
+                pass
         self._update_title()
 
 
@@ -1460,7 +1487,17 @@ class MainWindow(QMainWindow):
         hdr.setSortIndicator(col, Qt.AscendingOrder if self._sort_asc else Qt.DescendingOrder)
         hdr.setSortIndicatorShown(True)
 
+    def _mid_ellipsis(self, text: str, max_len: int = 28) -> str:
+        s = str(text or "")
+        if len(s) <= max_len:
+            return s
+        keep = max_len - 3
+        left = keep // 2
+        right = keep - left
+        return s[:left] + "..." + s[-right:]
+
     def _refresh_table(self, filter_kw: str = None):
+
         kw = (filter_kw if filter_kw is not None else self.ed_search.text()).strip().lower()
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
@@ -1474,7 +1511,7 @@ class MainWindow(QMainWindow):
             blob = " ".join([
                 str(n.get("protocol") or ""),
                 str(n.get("name") or ""),
-                str(n.get("address") or ""),
+                self._mid_ellipsis(str(n.get("address") or ""), 36),
                 g,
             ]).lower()
             if kw and kw not in blob:
@@ -1498,7 +1535,7 @@ class MainWindow(QMainWindow):
                 "",  # 稍后按显示顺序重编号
                 str(n.get("protocol") or "").upper(),
                 str(n.get("name") or ""),
-                str(n.get("address") or ""),
+                self._mid_ellipsis(str(n.get("address") or ""), 36),
                 str(n.get("port") or ""),
                 str(n.get("network") or n.get("transport") or "-"),
                 tls or "-",
@@ -1511,6 +1548,8 @@ class MainWindow(QMainWindow):
             for col, v in enumerate(vals):
                 item = QTableWidgetItem(str(v))
                 item.setData(Qt.UserRole, eng.node_key(n))
+                if col == 3:
+                    item.setToolTip(str(n.get("address") or ""))
                 if col == 0:
                     item.setData(Qt.DisplayRole, str(shown + 1))
                     item.setData(Qt.UserRole + 1, shown + 1)
@@ -1890,6 +1929,8 @@ class MainWindow(QMainWindow):
                 pass
             self.set_icon_state("disconnected")
             self._ui_log("已清除系统代理，代理已停止")
+            try: self.set_icon_state("disconnected")
+            except Exception: pass
             self._apply_status()
         elif "自动配置" in text or text.strip() == "系统代理":
             node = self._selected_node() or self.current_node
@@ -1907,7 +1948,7 @@ class MainWindow(QMainWindow):
                 self._on_start()
             else:
                 try:
-                    eng.set_windows_proxy(True, self.socks_port, self.http_port)
+                    eng.set_windows_proxy(True, self.socks_port, getattr(self, "_proxy_http_port", None) or self.http_port)
                     self._ui_log(f"系统代理已设置 127.0.0.1:{self.http_port}")
                 except Exception as e:
                     self._ui_log(f"设置系统代理失败: {e}", "ERROR")
@@ -2251,32 +2292,47 @@ class MainWindow(QMainWindow):
         if node.get("is_profile") or (node.get("protocol") or "").lower() == "custom":
             try:
                 self._ui_log(f"启动自定义配置: {node.get('name')} 核心={node.get('core')}")
-                proc, key, exe = eng.start_custom_profile(node, self.socks_port, self.http_port)
+                ret = eng.start_custom_profile(node, self.socks_port, self.http_port)
+                if len(ret) == 4:
+                    proc, key, exe, proxy_port = ret
+                else:
+                    proc, key, exe = ret
+                    proxy_port = self.socks_port
                 self.proxy_proc = proc
                 self.running = True
                 self.current_node = node
                 self._running_core = key
-                self._running_core_ver = ""
-                self.set_icon_state("connected")
+                self._running_core_ver = eng.get_core_version(exe) if exe else ""
+                self._proxy_http_port = proxy_port  # mixed 端口
+                try:
+                    self.set_icon_state("connected")
+                except Exception:
+                    pass
                 self._update_title()
                 try:
                     self.lbl_status.setText("运行中")
                     self.lbl_status.setStyleSheet("color:#16A34A;font-weight:bold;")
                 except Exception:
                     pass
-                # 系统代理
+                # 系统代理必须指向 mixed-port（与 mihomo 监听一致）
                 try:
-                    if "自动配置" in self.cmb_sysproxy.currentText():
-                        eng.set_windows_proxy(True, self.socks_port, self.http_port)
-                except Exception:
-                    pass
+                    if "自动配置" in (self.cmb_sysproxy.currentText() or ""):
+                        r = eng.set_windows_proxy(True, proxy_port, proxy_port)
+                        self._ui_log(f"系统代理: {r} → 127.0.0.1:{proxy_port}")
+                        try:
+                            self.lbl_local_port.setText(f"本  地:[mixed:{proxy_port}]")
+                            self.lbl_lan_port.setText(f"局域网:[mixed:{proxy_port}]")
+                        except Exception:
+                            pass
+                except Exception as e:
+                    self._ui_log(f"系统代理失败: {e}", "ERROR")
                 self._ui_log(f"自定义配置已启动 ({key})")
                 try: self.set_icon_state("connected")
                 except Exception: pass
                 try:
                     if "自动配置" in (self.cmb_sysproxy.currentText() or ""):
                         def _px():
-                            r = eng.set_windows_proxy(True, self.socks_port, self.http_port)
+                            r = eng.set_windows_proxy(True, self.socks_port, getattr(self, "_proxy_http_port", None) or self.http_port)
                             self._ui_log(f"系统代理: {r} → 127.0.0.1:{self.http_port}")
                         QTimer.singleShot(400, _px)
                 except Exception:
@@ -2305,7 +2361,7 @@ class MainWindow(QMainWindow):
             try:
                 if "自动配置" in (self.cmb_sysproxy.currentText() or ""):
                     def _set_px():
-                        r = eng.set_windows_proxy(True, self.socks_port, self.http_port)
+                        r = eng.set_windows_proxy(True, self.socks_port, getattr(self, "_proxy_http_port", None) or self.http_port)
                         self._ui_log(f"系统代理: {r} → 127.0.0.1:{self.http_port}")
                     QTimer.singleShot(300, _set_px)
             except Exception:
@@ -2334,7 +2390,7 @@ class MainWindow(QMainWindow):
                     break
             self.cmb_sysproxy.blockSignals(False)
             try:
-                r = eng.set_windows_proxy(True, self.socks_port, self.http_port)
+                r = eng.set_windows_proxy(True, self.socks_port, getattr(self, "_proxy_http_port", None) or self.http_port)
                 self._ui_log(f"系统代理: {r}")
             except Exception as e:
                 self._ui_log(f"系统代理设置失败: {e}", "ERROR")
