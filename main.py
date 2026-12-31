@@ -327,6 +327,7 @@ class MainWindow(QMainWindow):
         self.lan_port = 10808
         self._groups: list = ["所有"]  # 分组名
         self._active_group = "所有"
+        self._group_meta = {}
 
         self._build_ui()
         self._setup_tray_and_icons()
@@ -1837,3 +1838,106 @@ class MainWindow(QMainWindow):
         self._ui_log("代理已停止，端口恢复 10808/10809，系统代理已清除")
         self._apply_status()
 
+
+def _ensure_single_instance() -> bool:
+    """已有实例则激活并退出当前进程。返回 True 表示可继续启动。"""
+    server_name = "OrbitSingleInstance_v1"
+    socket = QLocalSocket()
+    socket.connectToServer(server_name)
+    if socket.waitForConnected(200):
+        try:
+            socket.write(b"ACTIVATE")
+            socket.flush()
+            socket.waitForBytesWritten(200)
+        except Exception:
+            pass
+        socket.disconnectFromServer()
+        return False
+    # 作为服务端占用名
+    server = QLocalServer()
+    try:
+        QLocalServer.removeServer(server_name)
+    except Exception:
+        pass
+    if not server.listen(server_name):
+        return True  # 听失败也允许启动，避免误杀
+    # 挂到 app 上防止 GC
+    app = QApplication.instance()
+    if app is not None:
+        app._orbit_local_server = server
+
+        def _on_new():
+            try:
+                conn = server.nextPendingConnection()
+                if conn:
+                    conn.waitForReadyRead(200)
+                    # 激活已有窗口
+                    for w in QApplication.topLevelWidgets():
+                        if isinstance(w, MainWindow):
+                            w.showNormal()
+                            w.raise_()
+                            w.activateWindow()
+                            break
+            except Exception:
+                pass
+
+        server.newConnection.connect(_on_new)
+    return True
+
+
+def main():
+    import os
+    # 高 DPI
+    try:
+        QApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        )
+    except Exception:
+        pass
+    app = QApplication(sys.argv)
+    app.setApplicationName("Orbit")
+    app.setOrganizationName("Cuarentas")
+    try:
+        app.setQuitOnLastWindowClosed(False)  # 托盘常驻
+    except Exception:
+        pass
+
+    # 启动日志（便于排查「打不开」）
+    log_dir = Path(sys.executable).resolve().parent / "logs" if getattr(sys, "frozen", False) else Path(__file__).resolve().parent / "logs"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        boot = log_dir / "boot.log"
+        boot.write_text(f"Orbit boot ok\n", encoding="utf-8")
+    except Exception:
+        boot = None
+
+    try:
+        if not _ensure_single_instance():
+            return 0
+        win = MainWindow()
+        win.show()
+        if boot:
+            try:
+                boot.write_text("MainWindow shown\n", encoding="utf-8")
+            except Exception:
+                pass
+        return app.exec()
+    except Exception:
+        err = traceback.format_exc()
+        try:
+            if boot:
+                boot.write_text("CRASH:\n" + err, encoding="utf-8")
+            else:
+                Path("orbit_crash.log").write_text(err, encoding="utf-8")
+        except Exception:
+            pass
+        try:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.critical(None, "Orbit 启动失败", err[-1500:])
+        except Exception:
+            pass
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
