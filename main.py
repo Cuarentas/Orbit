@@ -367,9 +367,8 @@ class MainWindow(QMainWindow):
         self._update_title()
         self.cmb_sysproxy.currentIndexChanged.connect(self._on_sysproxy_changed)
         # 托盘与状态恢复延后，加快首屏
-        QTimer.singleShot(30, self._setup_tray_and_icons)
-        QTimer.singleShot(120, self._load_state)
-        QTimer.singleShot(200, self._apply_status)
+        QTimer.singleShot(10, self._setup_tray_and_icons)
+        QTimer.singleShot(80, lambda: (self._load_state(), self._apply_status()))
 
     # ───────── 标题栏文案 ─────────
 
@@ -378,7 +377,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import Qt as _Qt
         if event.key() in (_Qt.Key_Return, _Qt.Key_Enter):
             if self.table.hasFocus() or self.table.selectedItems():
-                node = self._selected_node()
+                node = getattr(self, "_preselect_node", None) or self._selected_node()
                 if node:
                     self._confirm_select_node(node)
                 return
@@ -396,7 +395,13 @@ class MainWindow(QMainWindow):
             return
         super().keyPressEvent(event)
 
+    def _on_node_clicked(self, *args):
+        """单击：仅预选（表格高亮），不正式选定、不启动。"""
+        # 预选节点仅用于后续回车确认，这里不写入 current_node
+        self._preselect_node = self._selected_node()
+
     def _confirm_select_node(self, node: dict):
+
         """正式选定：记录当前节点、高亮行、更新底栏，不启动核心。"""
         if not node:
             return
@@ -450,22 +455,21 @@ class MainWindow(QMainWindow):
             pass
 
     def _update_title(self):
-        core_hint = "Xray"
-        try:
-            cores = eng.list_available_cores()
-            if cores:
-                core_hint = "/".join(sorted({k for k, _ in cores}))
-        except Exception:
-            pass
-        ver = getattr(eng, "APP_VERSION", "")
+        ver = str(getattr(eng, "APP_VERSION", "") or "")
         admin = ""
         try:
             import ctypes
             if ctypes.windll.shell32.IsUserAnAdmin():
-                admin = " · 以管理员身份运行"
+                admin = " · 管理员"
         except Exception:
             pass
-        self.setWindowTitle(f"Orbit v{ver}{admin} · {core_hint}")
+        core_part = ""
+        if getattr(self, "running", False):
+            ck = getattr(self, "_running_core", None) or ""
+            cv = getattr(self, "_running_core_ver", None) or ""
+            if ck:
+                core_part = f" · {ck}" + (f" {cv}" if cv else "")
+        self.setWindowTitle(f"Orbit v{ver}{admin}{core_part}")
 
 
     def _is_admin(self) -> bool:
@@ -804,6 +808,7 @@ class MainWindow(QMainWindow):
         self._sort_col = -1
         self._sort_asc = True
         self.table.doubleClicked.connect(self._on_node_dblclick)
+        self.table.clicked.connect(self._on_node_clicked)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
         self.log.setMinimumHeight(48)
@@ -1002,7 +1007,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(icon)
 
     def set_icon_state(self, state: str):
-        if getattr(self, "icon_anim", None):
+        if state != "disconnected" and getattr(self, "icon_anim", None):
             try:
                 self.icon_anim.set_state(state)
                 return
@@ -2005,16 +2010,13 @@ class MainWindow(QMainWindow):
             self._ui_log("导出：请用配置项 → 导出")
 
     def _on_node_dblclick(self, *args):
-        """双击：打开节点编辑（对标 v2rayN）；启动请用系统代理下拉或回车。"""
+        """双击：预选 + 打开编辑；正式选定仍需回车。"""
         node = self._selected_node()
         if not node:
             return
-        self.current_node = node
-        try:
-            self.sb_node.setText(f"当前节点: {node.get('name') or node.get('address')}")
-        except Exception:
-            pass
+        self._preselect_node = node
         self._open_node_edit_dialog(node)
+
 
     def _open_node_edit_dialog(self, node: dict):
         """简易节点信息/编辑窗（对齐 v2rayN 字段）"""
@@ -2046,6 +2048,8 @@ class MainWindow(QMainWindow):
         add("sid", "ShortId", node.get("sid") or "")
         add("method", "加密/method", node.get("method") or node.get("scy") or "")
         btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.button(QDialogButtonBox.Ok).setText("确定")
+        btns.button(QDialogButtonBox.Cancel).setText("取消")
         lay.addRow(btns)
         def on_ok():
             for k, ed in fields.items():
@@ -2124,7 +2128,10 @@ class MainWindow(QMainWindow):
                 self.proxy_proc = proc
                 self.running = True
                 self.current_node = node
+                self._running_core = key
+                self._running_core_ver = ""
                 self.set_icon_state("connected")
+                self._update_title()
                 try:
                     self.lbl_status.setText("运行中")
                     self.lbl_status.setStyleSheet("color:#16A34A;font-weight:bold;")
@@ -2155,8 +2162,14 @@ class MainWindow(QMainWindow):
         if ok:
             self.running = True
             self.proxy_proc = getattr(self._start_worker, "proc", None)
+            try:
+                self._running_core = getattr(self._start_worker, "core_key", "") or "xray"
+            except Exception:
+                self._running_core = "xray"
+            self._running_core_ver = ""
             self.lbl_status.setText("运行中")
             self.lbl_status.setStyleSheet("color:#16A34A;font-weight:bold;")
+            self._update_title()
             self._apply_status()
             if self.chk_tun.isChecked():
                 self.set_icon_state("tun")
@@ -2196,6 +2209,12 @@ class MainWindow(QMainWindow):
             self._ui_log(f"停止进程异常: {e}", "WARN")
         self.proxy_proc = None
         self.running = False
+        self._running_core = ""
+        self._running_core_ver = ""
+        try:
+            self._update_title()
+        except Exception:
+            pass
         try:
             eng.set_windows_proxy(False, self.socks_port, self.http_port)
         except Exception as e:

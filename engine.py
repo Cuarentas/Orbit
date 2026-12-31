@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.17"
+APP_VERSION = "0.1.18"
 
 
 def list_available_cores():
@@ -69,9 +69,12 @@ def detect_core_file(name: str):
 
 def is_full_clash_config(text: str) -> bool:
     t = (text or "").lower()
-    has_proxies = "proxies:" in t or "proxy-providers:" in t
-    has_rules = "rules:" in t or "proxy-groups:" in t or "proxy-group:" in t
-    return has_proxies and has_rules
+    # 有 proxies 即视为可整份运行的 Clash/mihomo 配置（对标 v2rayN 自定义配置）
+    if "proxies:" in t or "proxy-providers:" in t:
+        return True
+    if "rules:" in t and ("proxy-groups:" in t or "proxy-group:" in t):
+        return True
+    return False
 
 
 def import_yaml_file(path: str, mode: str = "auto") -> dict:
@@ -145,23 +148,33 @@ def pick_core_for_node(node):
     cores = {k: p for k, p in list_available_cores()}
     tls = str(node.get("tls") or node.get("security") or "").lower()
     addr = str(node.get("address") or "")
-    is_public = bool(addr) and not (addr.startswith("10.") or addr.startswith("192.168.") or addr.startswith("127.") or addr.endswith(".local"))
+    is_public = bool(addr) and not (
+        addr.startswith("10.") or addr.startswith("192.168.")
+        or addr.startswith("127.") or addr.endswith(".local")
+    )
     if proto in ("hysteria", "hysteria2", "hy2", "hy"):
-        prefer = ["hysteria", "sing-box", "mihomo", "xray"]
+        prefer = ["hysteria2", "hysteria", "sing-box", "mihomo", "xray"]
     elif proto in ("tuic", "anytls", "wireguard", "wg"):
         prefer = ["sing-box", "mihomo", "xray"]
+    elif proto in ("ss", "shadowsocks"):
+        prefer = ["xray", "sing-box", "mihomo"]
     elif proto in ("vless", "vmess") and (not tls or tls in ("none", "-", "null")) and is_public:
-        prefer = ["sing-box", "mihomo", "xray"]
+        # Xray 26 禁止公网无 TLS 的 VLESS；VMess 仍可先试 xray 再 sing-box
+        if proto == "vmess":
+            prefer = ["xray", "sing-box", "mihomo"]
+        else:
+            prefer = ["sing-box", "mihomo", "xray"]
     else:
         prefer = ["xray", "sing-box", "mihomo"]
     for k in prefer:
         if k in cores:
             return k, cores[k]
     if cores:
-        k = next(iter(cores)); return k, cores[k]
+        k = next(iter(cores))
+        return k, cores[k]
     return "xray", None
 
-APP_NAME = "Orbit"
+
 
 def get_base_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -762,8 +775,9 @@ def parse_clash_yaml(text: str, group: str = "Clash"):
     return nodes
 
 
+
 def build_singbox_config(node: dict, socks_port: int = 10808, http_port: int = 10809, allow_lan: bool = False) -> dict:
-    """sing-box 最小入站+出站，覆盖 vless/vmess/trojan/ss/hy2/tuic。"""
+    """sing-box 1.8+ 兼容配置：入站无顶层 udp 字段。"""
     listen = "0.0.0.0" if allow_lan else "127.0.0.1"
     proto = (node.get("protocol") or "").lower()
     if proto in ("ss", "shadowsocks"):
@@ -778,30 +792,46 @@ def build_singbox_config(node: dict, socks_port: int = 10808, http_port: int = 1
     except Exception:
         port = 443
     tag = "proxy"
-    outbound: dict = {"tag": tag, "type": proto}
-    if proto == "vless":
-        outbound.update({
-            "server": address, "server_port": port,
-            "uuid": str(node.get("uuid") or node.get("id") or ""),
-            "packet_encoding": "xudp",
-        })
-        if node.get("flow"):
-            outbound["flow"] = node.get("flow")
+    outbound: dict = {"tag": tag, "type": proto if proto != "shadowsocks" else "shadowsocks"}
+
+    def _tls_block():
         tls_raw = str(node.get("tls") or node.get("security") or "").lower()
+        sni = str(node.get("sni") or node.get("host") or address)
         if tls_raw in ("tls", "reality") or node.get("pbk"):
-            tls = {"enabled": True, "server_name": str(node.get("sni") or node.get("host") or address)}
+            tls = {"enabled": True, "server_name": sni}
+            if node.get("fp"):
+                tls["utls"] = {"enabled": True, "fingerprint": str(node.get("fp") or "chrome")}
             if tls_raw == "reality" or node.get("pbk"):
                 tls["reality"] = {
                     "enabled": True,
                     "public_key": str(node.get("pbk") or ""),
                     "short_id": str(node.get("sid") or ""),
                 }
-            outbound["tls"] = tls
+            return tls
+        return None
+
+    if proto == "vless":
+        outbound.update({
+            "server": address, "server_port": port,
+            "uuid": str(node.get("uuid") or node.get("id") or ""),
+        })
+        if node.get("flow"):
+            outbound["flow"] = node.get("flow")
+        t = _tls_block()
+        if t:
+            outbound["tls"] = t
         net = str(node.get("network") or "tcp").lower()
         if net == "ws":
-            outbound["transport"] = {"type": "ws", "path": str(node.get("path") or "/"), "headers": {"Host": str(node.get("host") or "")}}
-        elif net in ("grpc",):
-            outbound["transport"] = {"type": "grpc", "service_name": str(node.get("path") or node.get("serviceName") or "")}
+            outbound["transport"] = {
+                "type": "ws",
+                "path": str(node.get("path") or "/"),
+                "headers": {"Host": str(node.get("host") or "")},
+            }
+        elif net == "grpc":
+            outbound["transport"] = {
+                "type": "grpc",
+                "service_name": str(node.get("path") or node.get("serviceName") or ""),
+            }
     elif proto == "vmess":
         outbound.update({
             "server": address, "server_port": port,
@@ -809,61 +839,106 @@ def build_singbox_config(node: dict, socks_port: int = 10808, http_port: int = 1
             "security": str(node.get("scy") or node.get("security") or "auto"),
             "alter_id": int(node.get("alterId") or node.get("aid") or 0),
         })
-        tls_raw = str(node.get("tls") or "").lower()
-        if tls_raw == "tls":
-            outbound["tls"] = {"enabled": True, "server_name": str(node.get("sni") or node.get("host") or address)}
+        t = _tls_block()
+        if t:
+            outbound["tls"] = t
         net = str(node.get("network") or "tcp").lower()
         if net == "ws":
-            outbound["transport"] = {"type": "ws", "path": str(node.get("path") or "/"), "headers": {"Host": str(node.get("host") or "")}}
+            outbound["transport"] = {
+                "type": "ws",
+                "path": str(node.get("path") or "/"),
+                "headers": {"Host": str(node.get("host") or "")},
+            }
     elif proto == "trojan":
         outbound.update({
             "server": address, "server_port": port,
             "password": str(node.get("password") or node.get("uuid") or ""),
-            "tls": {"enabled": True, "server_name": str(node.get("sni") or node.get("host") or address)},
         })
+        t = _tls_block() or {"enabled": True, "server_name": str(node.get("sni") or node.get("host") or address)}
+        outbound["tls"] = t
         net = str(node.get("network") or "tcp").lower()
         if net == "ws":
-            outbound["transport"] = {"type": "ws", "path": str(node.get("path") or "/"), "headers": {"Host": str(node.get("host") or "")}}
+            outbound["transport"] = {
+                "type": "ws",
+                "path": str(node.get("path") or "/"),
+                "headers": {"Host": str(node.get("host") or "")},
+            }
     elif proto == "shadowsocks":
-        outbound.update({
-            "server": address, "server_port": port,
+        outbound = {
+            "tag": tag,
+            "type": "shadowsocks",
+            "server": address,
+            "server_port": port,
             "method": str(node.get("method") or "aes-128-gcm"),
             "password": str(node.get("password") or ""),
-        })
+        }
     elif proto == "hysteria2":
-        outbound.update({
-            "server": address, "server_port": port,
+        outbound = {
+            "tag": tag,
+            "type": "hysteria2",
+            "server": address,
+            "server_port": port,
             "password": str(node.get("password") or node.get("auth") or node.get("uuid") or ""),
-            "tls": {"enabled": True, "server_name": str(node.get("sni") or node.get("host") or address), "insecure": True},
-        })
-        if node.get("obfs"):
-            outbound["obfs"] = {"type": str(node.get("obfs")), "password": str(node.get("obfs_password") or "")}
+            "tls": {
+                "enabled": True,
+                "server_name": str(node.get("sni") or node.get("host") or address),
+                "insecure": True,
+            },
+        }
+    elif proto == "hysteria":
+        outbound = {
+            "tag": tag,
+            "type": "hysteria",
+            "server": address,
+            "server_port": port,
+            "auth_str": str(node.get("password") or node.get("auth") or ""),
+            "tls": {
+                "enabled": True,
+                "server_name": str(node.get("sni") or address),
+                "insecure": True,
+            },
+        }
     elif proto == "tuic":
-        outbound.update({
-            "server": address, "server_port": port,
+        outbound = {
+            "tag": tag,
+            "type": "tuic",
+            "server": address,
+            "server_port": port,
             "uuid": str(node.get("uuid") or ""),
             "password": str(node.get("password") or ""),
-            "tls": {"enabled": True, "server_name": str(node.get("sni") or address), "insecure": True},
-        })
+            "tls": {
+                "enabled": True,
+                "server_name": str(node.get("sni") or address),
+                "insecure": True,
+            },
+        }
     else:
         outbound = {"tag": tag, "type": "direct"}
 
+    # sing-box 1.8+：socks/http 入站不要写 udp 字段
     return {
         "log": {"level": "warn"},
         "inbounds": [
-            {"type": "socks", "tag": "socks-in", "listen": listen, "listen_port": socks_port, "udp": True},
-            {"type": "http", "tag": "http-in", "listen": listen, "listen_port": http_port},
+            {
+                "type": "mixed",
+                "tag": "mixed-in",
+                "listen": listen,
+                "listen_port": int(socks_port),
+            },
         ],
-        "outbounds": [outbound, {"type": "direct", "tag": "direct"}, {"type": "block", "tag": "block"}],
+        "outbounds": [
+            outbound,
+            {"type": "direct", "tag": "direct"},
+            {"type": "block", "tag": "block"},
+        ],
         "route": {
             "rules": [
                 {"ip_is_private": True, "outbound": "direct"},
-                {"geoip": "cn", "outbound": "direct"},
-                {"geosite": "cn", "outbound": "direct"},
             ],
             "final": tag,
         },
     }
+
 
 
 def build_mihomo_config(node: dict, socks_port: int = 10808, http_port: int = 10809, allow_lan: bool = False) -> dict:
