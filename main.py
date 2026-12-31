@@ -11,6 +11,7 @@ import traceback
 from pathlib import Path
 from typing import List, Optional
 
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtCore import Qt, QThread, Signal, QSize, QTimer
 from PySide6.QtGui import QAction, QFont, QIcon, QColor, QTextCharFormat, QTextCursor, QPixmap
 from PySide6.QtWidgets import (
@@ -439,12 +440,12 @@ class MainWindow(QMainWindow):
         m_set.addAction("备份和还原", lambda: self._ui_log("备份还原后续接入"))
         m_set.addAction("打开存储所在的位置", self._open_app_dir)
 
-        m_help = mb.addMenu("帮助")
+        m_help = mb.addMenu("❓  帮助")
         m_help.addAction("关于 Orbit", lambda: self._ui_log(f"Orbit v{eng.APP_VERSION}"))
         m_help.addAction("打开日志文件夹", self._open_log_dir)
 
-        mb.addAction("重启服务").triggered.connect(self._on_restart_core)
-        mb.addAction("关闭").triggered.connect(self.close)
+        mb.addAction("↻  重启服务").triggered.connect(self._on_restart_core)
+        mb.addAction("✕  关闭").triggered.connect(self.close)
 
         m_more = mb.addMenu("⋮")
         for label in ("主题", "颜色", "字体大小", "语言（需重启）  简体中文"):
@@ -473,7 +474,8 @@ class MainWindow(QMainWindow):
 
         self._grp_bar = QHBoxLayout()
         self._grp_bar.setSpacing(4)
-        lay.addLayout(self._grp_bar, 1)
+        self._grp_bar.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(self._grp_bar, 0)
 
         self.btn_edit_grp = self._circle_btn("pencil", "编辑订阅分组")
         self.btn_add_grp = self._circle_btn("plus", "添加订阅分组")
@@ -485,11 +487,10 @@ class MainWindow(QMainWindow):
         self.ed_search = QLineEdit()
         self.ed_search.setPlaceholderText("过滤器，按回车执行")
         self.ed_search.setClearButtonEnabled(True)
-        self.ed_search.setMinimumWidth(140)
-        self.ed_search.setMaximumWidth(260)
+        self.ed_search.setFixedWidth(200)
         self.ed_search.setStyleSheet(
-            "QLineEdit{padding:7px 14px;border:1px solid #D1D5DB;border-radius:18px;"
-            "background:white;min-height:20px;}"
+            "QLineEdit{padding:6px 12px;border:1px solid #D1D5DB;border-radius:16px;"
+            "background:white;min-height:18px;}"
             "QLineEdit:focus{border:1px solid #3B82F6;}"
         )
         self.ed_search.returnPressed.connect(self._on_search)
@@ -504,6 +505,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.btn_colfit)
         lay.addWidget(self.btn_latency)
         lay.addWidget(self.btn_speed)
+        lay.addStretch(1)
 
         self.ed_url = QLineEdit(); self.ed_url.hide()
         self.btn_load = QPushButton(); self.btn_load.hide()
@@ -557,13 +559,13 @@ class MainWindow(QMainWindow):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(28)
-        self.table.horizontalHeader().setFixedHeight(28)
-        self.table.setStyleSheet(self.table.styleSheet() + "QHeaderView::section{padding:2px 6px;}")
+        self.table.verticalHeader().setDefaultSectionSize(26)
+        self.table.horizontalHeader().setMinimumHeight(32)
+        
         self.table.setShowGrid(True)
         self.table.setStyleSheet(
             "QTableWidget{border:none;background:#FFFFFF;alternate-background-color:#F9FAFB;gridline-color:#E5E7EB;}"
-            "QHeaderView::section{background:#F9FAFB;padding:9px 8px;border:none;border-right:1px solid #E5E7EB;border-bottom:1px solid #E5E7EB;font-weight:600;color:#4B5563;}"
+            "QHeaderView::section{background:#F9FAFB;padding:6px 8px;border:none;border-right:1px solid #E5E7EB;border-bottom:1px solid #E5E7EB;font-weight:600;color:#4B5563;}"
             "QTableWidget::item{border-bottom:1px solid #EEF0F3;}"
             "QTableWidget::item:selected{background:#3B82F6;color:white;}"
         )
@@ -722,9 +724,22 @@ class MainWindow(QMainWindow):
     # ───────── 托盘 ─────────
     def _setup_tray_and_icons(self):
         self.tray = QSystemTrayIcon(self)
-        ico = self._icons_dir / "orbit.ico"
-        if ico.exists():
-            self.tray.setIcon(QIcon(str(ico)))
+
+        # 任务栏/托盘：只用带透明通道的 ico，避免白底
+        ico_path = self._icons_dir / "orbit.ico"
+        png_path = self._icons_dir / "orbit.png"
+        app_icon = QIcon()
+        if ico_path.exists():
+            app_icon = QIcon(str(ico_path))
+        elif png_path.exists():
+            pm = QPixmap(str(png_path))
+            if not pm.isNull():
+                # 尽量保留 alpha
+                app_icon = QIcon(pm)
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
+            self.tray.setIcon(app_icon)
+            QApplication.instance().setWindowIcon(app_icon)
         menu = QMenu()
         # 系统代理
         act_clear = menu.addAction("清除系统代理")
@@ -1436,7 +1451,10 @@ def main():
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv)
+    if not _ensure_single_instance():
+        sys.exit(0)
     app.setApplicationName("Orbit")
     app.setStyle("Fusion")
     w = MainWindow()
@@ -1444,5 +1462,47 @@ def main():
     sys.exit(app.exec())
 
 
+
+def _ensure_single_instance(app_key: str = "OrbitProxySingleInstance") -> bool:
+    """仅允许一个实例；已有实例则激活并退出新进程。"""
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    sock = QLocalSocket()
+    sock.connectToServer(app_key)
+    if sock.waitForConnected(200):
+        try:
+            sock.write(b"ACTIVATE")
+            sock.flush()
+            sock.waitForBytesWritten(200)
+        except Exception:
+            pass
+        sock.disconnectFromServer()
+        return False
+    # 清理残留
+    QLocalServer.removeServer(app_key)
+    server = QLocalServer()
+    if not server.listen(app_key):
+        QLocalServer.removeServer(app_key)
+        server.listen(app_key)
+    # 挂到 app 上防止被 GC
+    app = QApplication.instance()
+    if app is not None:
+        app._orbit_single_server = server
+        def _on_new():
+            s = server.nextPendingConnection()
+            if s:
+                s.close()
+                for w in QApplication.topLevelWidgets():
+                    if isinstance(w, QMainWindow):
+                        w.showNormal()
+                        w.raise_()
+                        w.activateWindow()
+                        break
+        server.newConnection.connect(_on_new)
+    return True
+
+
+
 if __name__ == "__main__":
+    # 单实例
+
     main()
