@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.20"
+APP_VERSION = "0.1.21"
 
 
 def list_available_cores():
@@ -114,7 +114,8 @@ def import_yaml_file(path: str, mode: str = "auto") -> dict:
 
 
 def start_custom_profile(profile: dict, socks_port: int = 10808, http_port: int = 10809):
-    import subprocess, sys
+    """用 mihomo/sing-box 跑完整配置；强制把 mixed-port/port 改成 Orbit 当前端口，系统代理才能通。"""
+    import subprocess, sys, shutil, tempfile, re as _re
     from pathlib import Path
     cfg = profile.get("config_path") or profile.get("address") or ""
     if not cfg or not Path(cfg).is_file():
@@ -128,12 +129,40 @@ def start_custom_profile(profile: dict, socks_port: int = 10808, http_port: int 
                 break
     if not exe:
         raise FileNotFoundError("未找到 mihomo/sing-box/xray，请放入 core/ 目录")
-    if key == "mihomo":
-        cmd = [exe, "-f", str(cfg)]
-    elif key == "sing-box":
-        cmd = [exe, "run", "-c", str(cfg)]
+
+    raw = Path(cfg).read_text(encoding="utf-8", errors="ignore")
+    # 覆盖 Clash/mihomo 常见端口字段，与 Orbit 系统代理一致
+    def _sub_port(text, keys, port):
+        for k in keys:
+            text = _re.sub(
+                rf"(?m)^(\s*{_re.escape(k)}\s*:\s*)\d+",
+                rf"\g<1>{port}",
+                text,
+            )
+            if not _re.search(rf"(?m)^\s*{_re.escape(k)}\s*:", text):
+                # 文件头插入
+                text = f"{k}: {port}\n" + text
+        return text
+    raw2 = raw
+    raw2 = _sub_port(raw2, ["mixed-port", "mixed_port"], int(socks_port))
+    raw2 = _sub_port(raw2, ["port"], int(http_port))
+    raw2 = _sub_port(raw2, ["socks-port", "socks_port"], int(socks_port))
+    # 允许局域网
+    if not _re.search(r"(?m)^\s*allow-lan\s*:", raw2):
+        raw2 = "allow-lan: true\n" + raw2
     else:
-        cmd = [exe, "run", "-config", str(cfg)]
+        raw2 = _re.sub(r"(?m)^(\s*allow-lan\s*:\s*)\w+", r"\g<1>true", raw2)
+    # 外部控制可选
+    tmp_dir = Path(exe).resolve().parent
+    tmp_cfg = tmp_dir / "orbit-custom-run.yaml"
+    tmp_cfg.write_text(raw2, encoding="utf-8")
+
+    if key == "mihomo":
+        cmd = [exe, "-f", str(tmp_cfg)]
+    elif key == "sing-box":
+        cmd = [exe, "run", "-c", str(tmp_cfg)]
+    else:
+        cmd = [exe, "run", "-config", str(tmp_cfg)]
     creation = 0x08000000 if sys.platform == "win32" else 0
     proc = subprocess.Popen(
         cmd, cwd=str(Path(exe).parent),
@@ -141,6 +170,7 @@ def start_custom_profile(profile: dict, socks_port: int = 10808, http_port: int 
         creationflags=creation, text=True, encoding="utf-8", errors="replace",
     )
     return proc, key, exe
+
 
 
 def pick_core_for_node(node):
@@ -617,39 +647,37 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
 
 
 def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10809) -> str:
+    """对标 Mobility：系统代理只写 HTTP 127.0.0.1:http_port，并通知 WinINet。"""
+    import sys
     if sys.platform != "win32":
         return "非 Windows"
     try:
-        import winreg, ctypes
+        import winreg
         key = winreg.OpenKey(
             winreg.HKEY_CURRENT_USER,
             r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
             0, winreg.KEY_SET_VALUE,
         )
         if enable:
-            # 浏览器走 HTTP 代理端口；需核心在 http_port 监听 HTTP
-            server = f"127.0.0.1:{http_port}"
+            server = f"127.0.0.1:{int(http_port)}"
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1)
             winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, server)
-            winreg.SetValueEx(
-                key, "ProxyOverride", 0, winreg.REG_SZ,
-                "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.2*;172.30.*;172.31.*;192.168.*;<local>",
-            )
-        else:
-            winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
             try:
-                winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, "")
+                # 绕过本地
+                winreg.SetValueEx(key, "ProxyOverride", 0, winreg.REG_SZ, "localhost;127.*;10.*;192.168.*;<local>")
             except Exception:
                 pass
+        else:
+            winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
         winreg.CloseKey(key)
-        # 通知系统立即生效
         try:
+            import ctypes
             internet_set_option = ctypes.windll.Wininet.InternetSetOptionW
             internet_set_option(0, 39, 0, 0)  # SETTINGS_CHANGED
             internet_set_option(0, 37, 0, 0)  # REFRESH
         except Exception:
             pass
-        return "ok"
+        return "ok" if enable else "cleared"
     except Exception as e:
         return f"失败: {e}"
 

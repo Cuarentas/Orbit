@@ -372,6 +372,7 @@ class MainWindow(QMainWindow):
         self.cmb_sysproxy.currentIndexChanged.connect(self._on_sysproxy_changed)
         # 托盘与状态恢复延后，加快首屏
         QTimer.singleShot(10, self._setup_tray_and_icons)
+        QTimer.singleShot(50, lambda: self.set_icon_state("disconnected"))
         QTimer.singleShot(80, lambda: (self._load_state(), self._apply_status()))
 
     # ───────── 标题栏文案 ─────────
@@ -539,8 +540,8 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_table(), 1)
         root.addWidget(self._build_footer())
 
-        self.resize(1100, 720)
-        self.setMinimumSize(920, 560)
+        self.resize(980, 720)
+        self.setMinimumSize(880, 600)
         self.setStyleSheet("QMainWindow{background:#F3F4F6;}""QPushButton{border-radius:8px;}""QLineEdit{border-radius:14px;}""QComboBox{border-radius:6px;}")
 
         # 启动/停止不在顶栏占位，走菜单与托盘（对标 v2rayN）
@@ -677,7 +678,7 @@ class MainWindow(QMainWindow):
         self._grp_outer.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(self._grp_outer, 1)
 
-        self.btn_edit_grp = self._text_circle_btn("pencil", "编辑订阅分组")
+        self.btn_edit_grp = self._circle_btn("pencil", "编辑订阅分组")
         self.btn_add_grp = self._circle_btn("plus", "添加订阅分组")
         self.btn_edit_grp.clicked.connect(self._on_group_settings)
         self.btn_add_grp.clicked.connect(self._on_add_grp_menu)
@@ -1014,54 +1015,61 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(icon)
 
     def set_icon_state(self, state: str):
-        """托盘/窗口图标：未连接=灰描边空心圆；运行=蓝实心；停止后绝不留白底满白。"""
+        """使用你设计的五角星图标（icons/logo-*.png），透明底，不画简单圆。"""
         self._icon_state = state
         try:
-            if getattr(self, "icon_anim", None):
+            if getattr(self, "icon_anim", None) and state not in ("disconnected", "stopped", ""):
                 try:
-                    self.icon_anim.timer.stop()
+                    self.icon_anim.set_state(state)
+                    # 仍用静态底图保证托盘清晰
                 except Exception:
                     pass
-                if state != "disconnected":
-                    try:
-                        self.icon_anim.set_state(state)
-                        return
-                    except Exception:
-                        pass
         except Exception:
             pass
+        mapping = {
+            "disconnected": "logo-main.png",
+            "stopped": "logo-main.png",
+            "connecting": "logo-connecting.png",
+            "connected": "logo-connected.png",
+            "running": "logo-connected.png",
+            "tun": "logo-tun.png",
+            "warning": "logo-warning.png",
+        }
+        name = mapping.get(state, "logo-main.png")
+        base = Path(__file__).resolve().parent / "icons"
+        # 打包后图标可能在 _MEIPASS 或 exe 旁
+        candidates = [
+            base / name,
+            Path(sys.executable).resolve().parent / "icons" / name,
+            Path(getattr(sys, "_MEIPASS", "")) / "icons" / name if getattr(sys, "_MEIPASS", None) else None,
+            Path.cwd() / "icons" / name,
+        ]
+        path = None
+        for c in candidates:
+            if c and c.is_file():
+                path = c
+                break
         try:
-            from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPen
-            from PySide6.QtCore import Qt as _Qt
-            pm = QPixmap(64, 64)
-            pm.fill(_Qt.GlobalColor.transparent)
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            if state == "disconnected":
-                # 空心灰圈 + 小星，透明底，避免白块/全白
-                p.setPen(QPen(QColor("#64748B"), 4))
-                p.setBrush(_Qt.BrushStyle.NoBrush)
-                p.drawEllipse(8, 8, 48, 48)
-                p.setPen(QPen(QColor("#94A3B8"), 2))
-                p.drawEllipse(24, 24, 16, 16)
-            elif state == "tun":
-                p.setPen(QPen(QColor("#6D28D9"), 3))
-                p.setBrush(QColor("#8B5CF6"))
-                p.drawEllipse(6, 6, 52, 52)
-            elif state == "warning":
-                p.setPen(QPen(QColor("#B91C1C"), 3))
-                p.setBrush(QColor("#EF4444"))
-                p.drawEllipse(6, 6, 52, 52)
-            else:
-                p.setPen(QPen(QColor("#1D4ED8"), 3))
-                p.setBrush(QColor("#3B82F6"))
-                p.drawEllipse(6, 6, 52, 52)
-            p.end()
-            ic = QIcon()
-            ic.addPixmap(pm)
-            if getattr(self, "tray", None):
-                self.tray.setIcon(ic)
-            self.setWindowIcon(ic)
+            from PySide6.QtGui import QIcon, QPixmap
+            if path:
+                pm = QPixmap(str(path))
+                if not pm.isNull():
+                    ic = QIcon(pm)
+                    if getattr(self, "tray", None):
+                        self.tray.setIcon(ic)
+                    self.setWindowIcon(ic)
+                    return
+        except Exception:
+            pass
+        # 回退：仍尝试 orbit.ico
+        try:
+            for c in [base / "orbit.ico", Path(sys.executable).resolve().parent / "icons" / "orbit.ico"]:
+                if c.is_file():
+                    ic = QIcon(str(c))
+                    if getattr(self, "tray", None):
+                        self.tray.setIcon(ic)
+                    self.setWindowIcon(ic)
+                    return
         except Exception:
             pass
 
@@ -2053,8 +2061,92 @@ class MainWindow(QMainWindow):
         self._open_node_edit_dialog(node)
 
 
+    
+    def _open_custom_profile_dialog(self, node: dict):
+        """对标 v2rayN「添加/编辑自定义配置」"""
+        from PySide6.QtWidgets import (
+            QDialog, QFormLayout, QDialogButtonBox, QHBoxLayout, QComboBox, QFileDialog, QLabel
+        )
+        dlg = QDialog(self)
+        dlg.setWindowTitle("自定义配置")
+        dlg.resize(520, 280)
+        dlg.setStyleSheet(
+            "QDialog{background:#F8FAFC;border-radius:12px;}"
+            "QLineEdit,QComboBox{border:1px solid #E5E7EB;border-radius:8px;padding:6px;background:#fff;}"
+            "QPushButton{border-radius:8px;padding:6px 14px;}"
+        )
+        lay = QFormLayout(dlg)
+        ed_name = QLineEdit(str(node.get("name") or node.get("remarks") or ""))
+        ed_path = QLineEdit(str(node.get("config_path") or node.get("address") or ""))
+        row = QHBoxLayout()
+        row.addWidget(ed_path, 1)
+        btn_browse = QPushButton("浏览")
+        btn_edit = QPushButton("编辑")
+        def _browse():
+            p, _ = QFileDialog.getOpenFileName(dlg, "选择配置文件", "", "YAML (*.yaml *.yml);;All (*.*)")
+            if p:
+                ed_path.setText(p)
+        def _edit_file():
+            p = ed_path.text().strip()
+            if p:
+                import os
+                try:
+                    os.startfile(p)
+                except Exception as e:
+                    self._ui_log(f"打开文件失败: {e}", "ERROR")
+        btn_browse.clicked.connect(_browse)
+        btn_edit.clicked.connect(_edit_file)
+        btn_browse.setStyleSheet("background:#3B82F6;color:white;")
+        btn_edit.setStyleSheet("background:#3B82F6;color:white;")
+        row.addWidget(btn_browse)
+        row.addWidget(btn_edit)
+        cmb_core = QComboBox()
+        cores = ["mihomo", "xray", "sing-box", "hysteria", "hysteria2", "v2fly", "tuic"]
+        try:
+            avail = [k for k, _ in eng.list_available_cores()]
+            cores = avail + [c for c in cores if c not in avail]
+        except Exception:
+            pass
+        cmb_core.addItems(cores)
+        cur = str(node.get("core") or "mihomo")
+        if cur in cores:
+            cmb_core.setCurrentText(cur)
+        lay.addRow("别名 (remarks)", ed_name)
+        lay.addRow("地址 (address)", row)
+        lay.addRow("Core 类型", cmb_core)
+        tip = QLabel("自定义配置将由所选核心整份运行（Clash 分流）。Socks/HTTP 端口由 Orbit 自动改写为当前本地端口。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#6B7280;font-size:12px;")
+        lay.addRow(tip)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("确定")
+        bb.button(QDialogButtonBox.Cancel).setText("取消")
+        bb.button(QDialogButtonBox.Ok).setStyleSheet("background:#3B82F6;color:white;border-radius:8px;")
+        lay.addRow(bb)
+        def on_ok():
+            node["name"] = ed_name.text().strip() or node.get("name")
+            node["remarks"] = node["name"]
+            path = ed_path.text().strip()
+            node["config_path"] = path
+            node["address"] = path
+            node["core"] = cmb_core.currentText()
+            node["is_profile"] = True
+            node["protocol"] = "custom"
+            dlg.accept()
+            try:
+                self._refresh_table()
+            except Exception:
+                pass
+            self._ui_log(f"已保存自定义配置: {node.get('name')} / {node.get('core')}")
+        bb.accepted.connect(on_ok)
+        bb.rejected.connect(dlg.reject)
+        dlg.exec()
+
     def _open_node_edit_dialog(self, node: dict):
         """简易节点信息/编辑窗（对齐 v2rayN 字段）"""
+        if node.get("is_profile") or (node.get("protocol") or "").lower() == "custom":
+            self._open_custom_profile_dialog(node)
+            return
         from PySide6.QtWidgets import QDialog, QFormLayout, QDialogButtonBox, QTextEdit
         dlg = QDialog(self)
         dlg.setWindowTitle(str(node.get("protocol") or "节点").upper())
@@ -2117,12 +2209,13 @@ class MainWindow(QMainWindow):
     def _on_start(self):
         node = self._selected_node()
         if self.running:
-            # 换节点：只停核心再拉起，不恢复 10808
+            # 热切（对标 Mobility）：只停核心，不清除系统代理，不回切 10808
+            self._ui_log("热切节点：重启核心…")
             try:
                 if getattr(self, "proxy_proc", None) and self.proxy_proc.poll() is None:
                     self.proxy_proc.terminate()
                     try:
-                        self.proxy_proc.wait(timeout=1.5)
+                        self.proxy_proc.wait(timeout=1.2)
                     except Exception:
                         try: self.proxy_proc.kill()
                         except Exception: pass
@@ -2130,7 +2223,6 @@ class MainWindow(QMainWindow):
                 pass
             self.proxy_proc = None
             self.running = False
-            # 不调用 set_windows_proxy(False)，保持系统代理
         if not node:
             self._ui_log("请先选择节点", "WARN")
             return
@@ -2179,6 +2271,16 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
                 self._ui_log(f"自定义配置已启动 ({key})")
+                try: self.set_icon_state("connected")
+                except Exception: pass
+                try:
+                    if "自动配置" in (self.cmb_sysproxy.currentText() or ""):
+                        def _px():
+                            r = eng.set_windows_proxy(True, self.socks_port, self.http_port)
+                            self._ui_log(f"系统代理: {r} → 127.0.0.1:{self.http_port}")
+                        QTimer.singleShot(400, _px)
+                except Exception:
+                    pass
                 self._apply_status()
             except Exception as e:
                 self._ui_log(f"自定义配置启动失败: {e}", "ERROR")
@@ -2197,6 +2299,8 @@ class MainWindow(QMainWindow):
         if ok:
             self.running = True
             self.proxy_proc = getattr(self._start_worker, "proc", None)
+            try: self.set_icon_state("connected")
+            except Exception: pass
             # 热切后确保系统代理仍指向当前端口
             try:
                 if "自动配置" in (self.cmb_sysproxy.currentText() or ""):
