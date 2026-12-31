@@ -198,7 +198,7 @@ class IconAnimator:
 
 
 def _make_tool_icon(kind: str, size: int = 16, color="#1F2937") -> QIcon:
-    from PySide6.QtGui import QPainter, QPen, QBrush, QPainterPath, QPixmap, QFont
+    from PySide6.QtGui import QPainter, QPen, QBrush, QPainterPath, QPixmap, QFont, QColor
     from PySide6.QtCore import QPointF, QRectF
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
@@ -212,10 +212,15 @@ def _make_tool_icon(kind: str, size: int = 16, color="#1F2937") -> QIcon:
     p.setBrush(Qt.NoBrush)
     s = float(size)
     if kind == "pencil":
-        p.drawLine(QPointF(s*0.28, s*0.72), QPointF(s*0.72, s*0.28))
-        p.drawLine(QPointF(s*0.72, s*0.28), QPointF(s*0.80, s*0.20))
-        p.drawLine(QPointF(s*0.28, s*0.72), QPointF(s*0.20, s*0.84))
-        p.drawLine(QPointF(s*0.20, s*0.84), QPointF(s*0.34, s*0.78))
+        # 笔身：左下 → 右上
+        p.drawLine(QPointF(s*0.26, s*0.74), QPointF(s*0.68, s*0.32))
+        path = QPainterPath()
+        path.moveTo(s*0.26, s*0.74)
+        path.lineTo(s*0.16, s*0.88)
+        path.lineTo(s*0.36, s*0.80)
+        path.closeSubpath()
+        p.fillPath(path, QBrush(QColor(color)))
+        p.drawLine(QPointF(s*0.60, s*0.24), QPointF(s*0.76, s*0.40))
     elif kind == "plus":
         p.drawLine(QPointF(s*0.5, s*0.22), QPointF(s*0.5, s*0.78))
         p.drawLine(QPointF(s*0.22, s*0.5), QPointF(s*0.78, s*0.5))
@@ -344,7 +349,11 @@ class MainWindow(QMainWindow):
             ver = ""
             try:
                 import subprocess
-                r = subprocess.run([str(exe), "version"], capture_output=True, text=True, timeout=3)
+                cf = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                r = subprocess.run(
+                    [str(exe), "version"], capture_output=True, text=True, timeout=3,
+                    creationflags=cf,
+                )
                 line = (r.stdout or r.stderr or "").splitlines()[0] if (r.stdout or r.stderr) else ""
                 # Xray 26.12.22 (Xray ...
                 m = re.search(r"Xray\s+([\d.]+)", line, re.I)
@@ -430,28 +439,28 @@ class MainWindow(QMainWindow):
         m_set.addAction("备份和还原", lambda: self._ui_log("备份还原后续接入"))
         m_set.addAction("打开存储所在的位置", self._open_app_dir)
 
-        m_help = mb.addMenu("ⓘ  帮助")
+        m_help = mb.addMenu("帮助")
         m_help.addAction("关于 Orbit", lambda: self._ui_log(f"Orbit v{eng.APP_VERSION}"))
         m_help.addAction("打开日志文件夹", self._open_log_dir)
 
-        mb.addAction("↻  重启服务").triggered.connect(self._on_restart_core)
-        mb.addAction("−  关闭").triggered.connect(self.close)
+        mb.addAction("重启服务").triggered.connect(self._on_restart_core)
+        mb.addAction("关闭").triggered.connect(self.close)
 
-        m_more = mb.addMenu("···")
+        m_more = mb.addMenu("⋮")
         for label in ("主题", "颜色", "字体大小", "语言（需重启）  简体中文"):
             m_more.addAction(label, lambda: self._ui_log("外观选项后续接入"))
 
     def _circle_btn(self, kind: str, tip: str):
         b = QPushButton()
-        b.setFixedSize(30, 30)
-        b.setIcon(_make_tool_icon(kind, 15, "#1F2937"))
-        b.setIconSize(QSize(15, 15))
+        b.setFixedSize(28, 28)
+        b.setIcon(_make_tool_icon(kind, 14, "#374151"))
+        b.setIconSize(QSize(14, 14))
         b.setToolTip(tip)
         b.setCursor(Qt.PointingHandCursor)
         b.setStyleSheet(
-            "QPushButton{border-radius:15px;background:#BFDBFE;border:none;}"
-            "QPushButton:hover{background:#93C5FD;}"
-            "QPushButton:pressed{background:#60A5FA;}"
+            "QPushButton{border-radius:14px;background:#DBEAFE;border:none;}"
+            "QPushButton:hover{background:#BFDBFE;}"
+            "QPushButton:pressed{background:#93C5FD;}"
         )
         return b
 
@@ -464,7 +473,7 @@ class MainWindow(QMainWindow):
 
         self._grp_bar = QHBoxLayout()
         self._grp_bar.setSpacing(4)
-        lay.addLayout(self._grp_bar)
+        lay.addLayout(self._grp_bar, 1)
 
         self.btn_edit_grp = self._circle_btn("pencil", "编辑订阅分组")
         self.btn_add_grp = self._circle_btn("plus", "添加订阅分组")
@@ -485,7 +494,6 @@ class MainWindow(QMainWindow):
         )
         self.ed_search.returnPressed.connect(self._on_search)
         lay.addWidget(self.ed_search)
-        lay.addStretch(1)
 
         self.btn_colfit = self._circle_btn("fit", "自动调整列宽")
         self.btn_latency = self._circle_btn("bolt", "一键测速真连接延迟")
@@ -519,10 +527,10 @@ class MainWindow(QMainWindow):
                 display = name[3:] or name
             btn.setText(display)
             btn.setStyleSheet(
-                "QPushButton{padding:5px 12px;border-radius:14px;border:1px solid #D1D5DB;"
-                "background:#FFFFFF;color:#374151;}"
-                "QPushButton:checked{background:#DBEAFE;color:#1D4ED8;border-color:#93C5FD;font-weight:600;}"
-                "QPushButton:hover{background:#F3F4F6;}"
+                "QPushButton{padding:4px 12px;border-radius:14px;border:1px solid #E5E7EB;"
+                "background:#FFFFFF;color:#4B5563;font-size:12px;}"
+                "QPushButton:checked{background:#DBEAFE;color:#1D4ED8;border-color:#93C5FD;}"
+                "QPushButton:hover{background:#F9FAFB;}"
             )
             # 用 property 存真实组名
             btn.setProperty("group_name", name)
@@ -539,9 +547,10 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(wrap)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        self.table = QTableWidget(0, 10)
+        self.table = QTableWidget(0, 12)
         self.table.setHorizontalHeaderLabels(
-            ["#", "类型", "别名", "地址", "端口", "传输协议", "TLS", "订阅分组", "延迟(ms)", "速度(MB/s)"]
+            ["#", "类型", "别名", "地址", "端口", "传输协议", "TLS", "订阅分组",
+             "延迟(ms)", "速度(MB/s)", "节点流量", "总流量"]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -564,12 +573,14 @@ class MainWindow(QMainWindow):
         for i in range(self.table.columnCount()):
             hdr.setSectionResizeMode(i, QHeaderView.Interactive)
         # 初始合理宽度，之后用户可拖拽
-        widths = [44, 72, 160, 180, 56, 72, 56, 100, 80, 90]
+        widths = [40, 70, 160, 170, 55, 70, 50, 100, 75, 80, 80, 80]
         for i, w in enumerate(widths):
             self.table.setColumnWidth(i, w)
-            self.table.horizontalHeader().setMinimumSectionSize(48)
+        self.table.horizontalHeader().setMinimumSectionSize(40)
+        self.table.horizontalHeader().setDefaultSectionSize(90)
+        self.table.horizontalHeader().setStretchLastSection(False)
         self.table.setSortingEnabled(True)
-        self.table.doubleClicked.connect(lambda *_: self._on_start())
+        self.table.doubleClicked.connect(self._on_node_dblclick)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
         self.log.setMinimumHeight(48)
@@ -615,6 +626,9 @@ class MainWindow(QMainWindow):
         tun_lab = QLabel("启用 Tun")
         tun_lab.setStyleSheet("font-size:12px;color:#4B5563;")
         self.chk_tun = ToggleSwitch()
+        tun_name = QLabel("TUN")
+        tun_name.setStyleSheet("color:#374151;font-size:12px;")
+        tun_l.addWidget(tun_name)
         tun_l.addWidget(self.chk_tun)
         grid.addWidget(tun_wrap)
 
@@ -712,12 +726,36 @@ class MainWindow(QMainWindow):
         if ico.exists():
             self.tray.setIcon(QIcon(str(ico)))
         menu = QMenu()
-        menu.addAction("显示主窗口", self.showNormal)
-        menu.addAction("启动", self._on_start)
-        menu.addAction("停止", self._on_stop)
+        # 系统代理
+        act_clear = menu.addAction("清除系统代理")
+        act_clear.triggered.connect(lambda: self._tray_set_proxy(0))
+        act_sys = menu.addAction("自动配置系统代理")
+        act_sys.triggered.connect(lambda: self._tray_set_proxy(1))
+        act_keep = menu.addAction("不改变系统代理")
+        act_keep.triggered.connect(lambda: self._tray_set_proxy(3))
+        act_pac = menu.addAction("Pac 模式")
+        act_pac.triggered.connect(lambda: self._tray_set_proxy(2))
+        menu.addSeparator()
+        # 路由子菜单
+        m_route = menu.addMenu("路由")
+        for text in ("绕过大陆(Whitelist)", "黑名单(Blacklist)", "全局", "直连"):
+            a = m_route.addAction(text)
+            a.triggered.connect(lambda checked=False, t=text: self._tray_set_route(t))
+        # 配置项（当前节点）
+        m_cfg = menu.addMenu("配置项")
+        m_cfg.addAction("显示主窗口", self.showNormal)
+        m_cfg.addAction("当前节点信息", self._tray_show_node)
+        menu.addSeparator()
+        menu.addAction("从剪贴板导入分享链接", self._on_paste_import)
+        menu.addAction("扫描屏幕上的二维码", lambda: self._ui_log("扫码后续接入", "WARN"))
+        menu.addAction("更新全部订阅 (不通过代理)", lambda: self._on_update_subs(False, True))
+        menu.addAction("更新全部订阅 (通过代理)", lambda: self._on_update_subs(True, True))
+        menu.addSeparator()
+        menu.addAction("复制终端代理命令至剪贴板", self._tray_copy_proxy_cmd)
         menu.addSeparator()
         menu.addAction("退出", self._quit_app)
         self.tray.setContextMenu(menu)
+        self._tray_menu = menu
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
         self.icon_anim = IconAnimator(self._icons_dir, self._apply_tray_icon)
@@ -736,6 +774,41 @@ class MainWindow(QMainWindow):
             self.showNormal()
             self.raise_()
             self.activateWindow()
+
+
+    def _tray_set_proxy(self, idx: int):
+        """0清除 1自动 2PAC 3不改变"""
+        self.cmb_sysproxy.blockSignals(True)
+        if 0 <= idx < self.cmb_sysproxy.count():
+            # 按文本匹配更稳
+            mapping = {0: "清除", 1: "自动配置", 2: "PAC", 3: "不改变"}
+            key = mapping.get(idx, "")
+            for i in range(self.cmb_sysproxy.count()):
+                if key in self.cmb_sysproxy.itemText(i):
+                    self.cmb_sysproxy.setCurrentIndex(i)
+                    break
+        self.cmb_sysproxy.blockSignals(False)
+        self._on_sysproxy_changed(self.cmb_sysproxy.currentIndex())
+
+    def _tray_set_route(self, text: str):
+        for i in range(self.cmb_route.count()):
+            if text in self.cmb_route.itemText(i) or self.cmb_route.itemText(i) in text:
+                self.cmb_route.setCurrentIndex(i)
+                break
+        self._ui_log(f"路由: {self.cmb_route.currentText()}")
+
+    def _tray_show_node(self):
+        n = self.current_node or self._selected_node()
+        if not n:
+            self._ui_log("当前无节点")
+            return
+        self._ui_log(f"当前节点: [{n.get('protocol')}] {n.get('name')} {n.get('address')}:{n.get('port')}")
+
+    def _tray_copy_proxy_cmd(self):
+        from PySide6.QtWidgets import QApplication
+        cmd = f'set http_proxy=http://127.0.0.1:{self.http_port}& set https_proxy=http://127.0.0.1:{self.http_port}'
+        QApplication.clipboard().setText(cmd)
+        self._ui_log("已复制终端代理命令")
 
     def _quit_app(self):
         try:
@@ -908,6 +981,8 @@ class MainWindow(QMainWindow):
                 g or "-",
                 lat_s,
                 str(n.get("speed") or "-"),
+                str(n.get("traffic") or n.get("node_traffic") or "-"),
+                str(n.get("total_traffic") or "-"),
             ]
             for col, v in enumerate(vals):
                 item = QTableWidgetItem(v)
@@ -1246,6 +1321,20 @@ class MainWindow(QMainWindow):
         self._ping_worker.progress.connect(on_prog)
         self._ping_worker.finished_ok.connect(on_done)
         self._ping_worker.start()
+
+
+    def _on_node_dblclick(self, *args):
+        """双击：选中节点；若系统代理已是「自动配置」则启动，否则仅选中并提示"""
+        node = self._selected_node()
+        if not node:
+            return
+        self.current_node = node
+        self.sb_node.setText(f"当前节点: {node.get('name') or node.get('address')}")
+        mode = self.cmb_sysproxy.currentText()
+        if "自动配置" in mode:
+            self._on_start()
+        else:
+            self._ui_log(f"已选中节点: {node.get('name')}（请在底部选择「自动配置系统代理」以连接）")
 
     def _on_start(self):
         if self.running:
