@@ -1042,17 +1042,8 @@ class MainWindow(QMainWindow):
             pass
 
     def set_icon_state(self, state: str):
-        """使用你设计的五角星图标（icons/logo-*.png），透明底，不画简单圆。"""
-        self._icon_state = state
-        try:
-            if getattr(self, "icon_anim", None) and state not in ("disconnected", "stopped", ""):
-                try:
-                    self.icon_anim.set_state(state)
-                    # 仍用静态底图保证托盘清晰
-                except Exception:
-                    pass
-        except Exception:
-            pass
+        """五角星状态图标：始终从 icons/logo-*.png 加载，透明底。"""
+        self._icon_state = state or "disconnected"
         mapping = {
             "disconnected": "logo-main.png",
             "stopped": "logo-main.png",
@@ -1062,20 +1053,28 @@ class MainWindow(QMainWindow):
             "tun": "logo-tun.png",
             "warning": "logo-warning.png",
         }
-        name = mapping.get(state, "logo-main.png")
-        base = Path(__file__).resolve().parent / "icons"
-        # 打包后图标可能在 _MEIPASS 或 exe 旁
-        candidates = [
-            base / name,
-            Path(sys.executable).resolve().parent / "icons" / name,
-            Path(getattr(sys, "_MEIPASS", "")) / "icons" / name if getattr(sys, "_MEIPASS", None) else None,
-            Path.cwd() / "icons" / name,
-        ]
+        name = mapping.get(self._icon_state, "logo-main.png")
+        bases = []
+        try:
+            bases.append(Path(__file__).resolve().parent / "icons")
+        except Exception:
+            pass
+        try:
+            bases.append(Path(sys.executable).resolve().parent / "icons")
+        except Exception:
+            pass
+        if getattr(sys, "_MEIPASS", None):
+            bases.append(Path(sys._MEIPASS) / "icons")
+        bases.append(Path.cwd() / "icons")
         path = None
-        for c in candidates:
-            if c and c.is_file():
-                path = c
+        for b in bases:
+            p = b / name
+            if p.is_file():
+                path = p
                 break
+            p2 = b / "logo-main.png"
+            if p2.is_file():
+                path = p2
         try:
             from PySide6.QtGui import QIcon, QPixmap
             if path:
@@ -1086,13 +1085,11 @@ class MainWindow(QMainWindow):
                         self.tray.setIcon(ic)
                     self.setWindowIcon(ic)
                     return
-        except Exception:
-            pass
-        # 回退：仍尝试 orbit.ico
-        try:
-            for c in [base / "orbit.ico", Path(sys.executable).resolve().parent / "icons" / "orbit.ico"]:
-                if c.is_file():
-                    ic = QIcon(str(c))
+            # fallback ico
+            for b in bases:
+                ico = b / "orbit.ico"
+                if ico.is_file():
+                    ic = QIcon(str(ico))
                     if getattr(self, "tray", None):
                         self.tray.setIcon(ic)
                     self.setWindowIcon(ic)
@@ -1539,7 +1536,7 @@ class MainWindow(QMainWindow):
                 str(n.get("port") or ""),
                 str(n.get("network") or n.get("transport") or "-"),
                 tls or "-",
-                g or "-",
+                self._mid_ellipsis(g or "-", 16),
                 lat_s,
                 str(n.get("speed") or "-"),
                 str(n.get("traffic") or n.get("node_traffic") or "-"),
@@ -1550,6 +1547,8 @@ class MainWindow(QMainWindow):
                 item.setData(Qt.UserRole, eng.node_key(n))
                 if col == 3:
                     item.setToolTip(str(n.get("address") or ""))
+                if col == 7:
+                    item.setToolTip(g or "")
                 if col == 0:
                     item.setData(Qt.DisplayRole, str(shown + 1))
                     item.setData(Qt.UserRole + 1, shown + 1)
@@ -1929,6 +1928,8 @@ class MainWindow(QMainWindow):
                 pass
             self.set_icon_state("disconnected")
             self._ui_log("已清除系统代理，代理已停止")
+            QTimer.singleShot(50, lambda: self.set_icon_state("disconnected"))
+            QTimer.singleShot(200, lambda: self.set_icon_state("disconnected"))
             try: self.set_icon_state("disconnected")
             except Exception: pass
             self._apply_status()
@@ -2357,6 +2358,11 @@ class MainWindow(QMainWindow):
             self.proxy_proc = getattr(self._start_worker, "proc", None)
             try: self.set_icon_state("connected")
             except Exception: pass
+            try:
+                self.lbl_local_port.setText(f"本  地:[socks:{self.socks_port}]")
+                self.lbl_lan_port.setText(f"局域网:[http:{self.http_port}]")
+            except Exception:
+                pass
             # 热切后确保系统代理仍指向当前端口
             try:
                 if "自动配置" in (self.cmb_sysproxy.currentText() or ""):

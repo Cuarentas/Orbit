@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.22"
+APP_VERSION = "0.1.23"
 
 
 def list_available_cores():
@@ -520,6 +520,7 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
         ws: Dict[str, Any] = {"path": path or "/"}
         if host:
             ws["host"] = host
+            # headers.Host 在新版已弃用，仍保留兼容旧核心
             ws["headers"] = {"Host": host}
         stream["wsSettings"] = ws
     elif net == "xhttp":
@@ -611,12 +612,13 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
         outbound = {"tag": "proxy", "protocol": "freedom", "settings": {}}
 
     routing = {
-        "domainStrategy": "AsIs",
+        "domainStrategy": "IPIfNonMatch",
         "rules": [
             {"type": "field", "outboundTag": "direct", "ip": ["geoip:private"]},
             {"type": "field", "outboundTag": "direct", "domain": ["geosite:private"]},
             {"type": "field", "outboundTag": "direct", "domain": ["geosite:cn"]},
             {"type": "field", "outboundTag": "direct", "ip": ["geoip:cn"]},
+            {"type": "field", "outboundTag": "proxy", "network": "tcp,udp"},
         ],
     }
 
@@ -650,7 +652,7 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
 
 
 def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10809) -> str:
-    """对标 Mobility：系统代理只写 HTTP 127.0.0.1:http_port，并通知 WinINet。"""
+    """对标 Mobility / v2rayN：写入 WinINET 系统代理并刷新。"""
     import sys
     if sys.platform != "win32":
         return "非 Windows"
@@ -662,22 +664,30 @@ def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10
             0, winreg.KEY_SET_VALUE,
         )
         if enable:
-            server = f"127.0.0.1:{int(http_port)}"
+            hp = int(http_port)
+            # 同时写通用形式与协议前缀，兼容不同 Windows / 浏览器
+            server = f"http=127.0.0.1:{hp};https=127.0.0.1:{hp}"
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1)
             winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, server)
             try:
-                # 绕过本地
-                winreg.SetValueEx(key, "ProxyOverride", 0, winreg.REG_SZ, "localhost;127.*;10.*;192.168.*;<local>")
+                winreg.SetValueEx(
+                    key, "ProxyOverride", 0, winreg.REG_SZ,
+                    "localhost;127.*;10.*;172.16.*;192.168.*;<local>"
+                )
             except Exception:
                 pass
         else:
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+            try:
+                winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, "")
+            except Exception:
+                pass
         winreg.CloseKey(key)
         try:
             import ctypes
             internet_set_option = ctypes.windll.Wininet.InternetSetOptionW
-            internet_set_option(0, 39, 0, 0)  # SETTINGS_CHANGED
-            internet_set_option(0, 37, 0, 0)  # REFRESH
+            internet_set_option(0, 39, 0, 0)
+            internet_set_option(0, 37, 0, 0)
         except Exception:
             pass
         return "ok" if enable else "cleared"
