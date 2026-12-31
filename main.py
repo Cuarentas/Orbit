@@ -235,7 +235,7 @@ class IconAnimator:
 
 
 
-def _make_tool_icon(kind: str, size: int = 16, color="#1F2937") -> QIcon:
+def _make_tool_icon(kind: str, size: int = 16, color="#3B82F6") -> QIcon:
     from PySide6.QtGui import QPainter, QPen, QBrush, QPainterPath, QPixmap, QFont, QColor
     from PySide6.QtCore import QPointF, QRectF
     pm = QPixmap(size, size)
@@ -677,7 +677,7 @@ class MainWindow(QMainWindow):
         self._grp_outer.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(self._grp_outer, 1)
 
-        self.btn_edit_grp = self._text_circle_btn("✏️", "编辑订阅分组")
+        self.btn_edit_grp = self._text_circle_btn("pencil", "编辑订阅分组")
         self.btn_add_grp = self._circle_btn("plus", "添加订阅分组")
         self.btn_edit_grp.clicked.connect(self._on_group_settings)
         self.btn_add_grp.clicked.connect(self._on_add_grp_menu)
@@ -1014,17 +1014,20 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(icon)
 
     def set_icon_state(self, state: str):
+        """托盘/窗口图标：未连接=灰描边空心圆；运行=蓝实心；停止后绝不留白底满白。"""
         self._icon_state = state
         try:
             if getattr(self, "icon_anim", None):
-                if state == "disconnected":
-                    try: self.icon_anim.timer.stop()
-                    except Exception: pass
-                    try: self.icon_anim.set_state("disconnected")
-                    except Exception: pass
-                else:
-                    self.icon_anim.set_state(state)
-                    return
+                try:
+                    self.icon_anim.timer.stop()
+                except Exception:
+                    pass
+                if state != "disconnected":
+                    try:
+                        self.icon_anim.set_state(state)
+                        return
+                    except Exception:
+                        pass
         except Exception:
             pass
         try:
@@ -1035,16 +1038,27 @@ class MainWindow(QMainWindow):
             p = QPainter(pm)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             if state == "disconnected":
-                p.setPen(QPen(QColor("#94A3B8"), 3)); p.setBrush(QColor("#E2E8F0"))
+                # 空心灰圈 + 小星，透明底，避免白块/全白
+                p.setPen(QPen(QColor("#64748B"), 4))
+                p.setBrush(_Qt.BrushStyle.NoBrush)
+                p.drawEllipse(8, 8, 48, 48)
+                p.setPen(QPen(QColor("#94A3B8"), 2))
+                p.drawEllipse(24, 24, 16, 16)
             elif state == "tun":
-                p.setPen(QPen(QColor("#7C3AED"), 3)); p.setBrush(QColor("#A78BFA"))
+                p.setPen(QPen(QColor("#6D28D9"), 3))
+                p.setBrush(QColor("#8B5CF6"))
+                p.drawEllipse(6, 6, 52, 52)
             elif state == "warning":
-                p.setPen(QPen(QColor("#DC2626"), 3)); p.setBrush(QColor("#FCA5A5"))
+                p.setPen(QPen(QColor("#B91C1C"), 3))
+                p.setBrush(QColor("#EF4444"))
+                p.drawEllipse(6, 6, 52, 52)
             else:
-                p.setPen(QPen(QColor("#2563EB"), 3)); p.setBrush(QColor("#60A5FA"))
-            p.drawEllipse(6, 6, 52, 52)
+                p.setPen(QPen(QColor("#1D4ED8"), 3))
+                p.setBrush(QColor("#3B82F6"))
+                p.drawEllipse(6, 6, 52, 52)
             p.end()
-            ic = QIcon(pm)
+            ic = QIcon()
+            ic.addPixmap(pm)
             if getattr(self, "tray", None):
                 self.tray.setIcon(ic)
             self.setWindowIcon(ic)
@@ -1248,6 +1262,10 @@ class MainWindow(QMainWindow):
             self.lbl_status.setStyleSheet("color:#16A34A;font-weight:bold;")
         else:
             self.lbl_status.setText("未运行")
+        try:
+            self.set_icon_state("disconnected")
+        except Exception:
+            pass
             self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
         self._update_title()
 
@@ -1275,7 +1293,7 @@ class MainWindow(QMainWindow):
         self._run_ping(targets, select_best=True)
 
     def _run_ping(self, targets: list, select_best: bool = True):
-        self._ui_log(f"开始测速: {len(targets)} 个节点（并发）")
+        self._ui_log(f"开始测速（并发32）: {len(targets)} 个节点（并发）")
         for b in (getattr(self, "btn_latency", None), getattr(self, "btn_speed", None)):
             if b is not None:
                 try:
@@ -1313,14 +1331,14 @@ class MainWindow(QMainWindow):
                         idx, nn = fut.result()
                         out[idx] = nn
                         done += 1
-                        if done % 10 == 0 or done == total:
+                        if done % 5 == 0 or done == total:
                             self.progress.emit(done, total)
                 self.finished_ok.emit([x for x in out if x is not None])
 
         self._ping_worker = _W(targets)
 
         def on_prog(a, b):
-            self._ui_log(f"测速进度 {a}/{b}")
+            self._ui_log(f"测速进度 {a}/{b}（并发32）")
 
         def on_done(nodes):
             mp = {eng.node_key(n): n.get("latency") for n in nodes}
@@ -1844,7 +1862,10 @@ class MainWindow(QMainWindow):
                 self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
             except Exception:
                 pass
-            self.set_icon_state("disconnected")
+            try:
+                self.set_icon_state("disconnected")
+            except Exception:
+                pass
             # 停止后恢复默认端口
             try:
                 self.socks_port, self.http_port = 10808, 10809
@@ -2176,6 +2197,15 @@ class MainWindow(QMainWindow):
         if ok:
             self.running = True
             self.proxy_proc = getattr(self._start_worker, "proc", None)
+            # 热切后确保系统代理仍指向当前端口
+            try:
+                if "自动配置" in (self.cmb_sysproxy.currentText() or ""):
+                    def _set_px():
+                        r = eng.set_windows_proxy(True, self.socks_port, self.http_port)
+                        self._ui_log(f"系统代理: {r} → 127.0.0.1:{self.http_port}")
+                    QTimer.singleShot(300, _set_px)
+            except Exception:
+                pass
             try:
                 self._running_core = getattr(self._start_worker, "core_key", "") or "xray"
                 exe = getattr(self._start_worker, "core_path", "") or ""
@@ -2263,7 +2293,10 @@ class MainWindow(QMainWindow):
             self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
         except Exception:
             pass
-        self.set_icon_state("disconnected")
+        try:
+            self.set_icon_state("disconnected")
+        except Exception:
+            pass
         try:
             self.cmb_sysproxy.blockSignals(True)
             for i in range(self.cmb_sysproxy.count()):

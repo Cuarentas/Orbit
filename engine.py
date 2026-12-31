@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.19"
+APP_VERSION = "0.1.20"
 
 
 def list_available_cores():
@@ -679,19 +679,42 @@ def tcp_ping(host: str, port: int, timeout: float = 2.5) -> int:
 
 
 def parse_local_file(path: str):
+    """本地文件导入。完整 Clash/mihomo YAML 返回 1 条 is_profile 自定义配置 + 可选拆节点由 UI 决定。"""
     p = Path(path)
     text = p.read_text(encoding="utf-8", errors="ignore")
     name = p.stem
+    suf = p.suffix.lower()
+    if suf in (".yaml", ".yml") and is_full_clash_config(text):
+        profile = {
+            "protocol": "custom",
+            "name": name,
+            "remarks": name,
+            "address": str(p.resolve()),
+            "port": 0,
+            "core": "mihomo",
+            "config_path": str(p.resolve()),
+            "config_type": "clash",
+            "_group": f"配置:{name}",
+            "group": f"配置:{name}",
+            "is_profile": True,
+        }
+        return [profile]
     nodes = parse_nodes_any(text)
     for n in nodes:
         n.setdefault("_group", f"本地:{name}")
-    # try yaml clash
-    if not nodes and p.suffix.lower() in (".yaml", ".yml"):
+        n.setdefault("group", f"本地:{name}")
+    if not nodes and suf in (".yaml", ".yml"):
         try:
             nodes = parse_clash_yaml(text, group=f"本地:{name}")
         except Exception:
-            pass
+            try:
+                nodes = parse_clash_yaml(text)
+                for n in nodes:
+                    n.setdefault("_group", f"本地:{name}")
+            except Exception:
+                pass
     return nodes or []
+
 
 
 def fetch_subscription(url: str, group_name: str = None):
