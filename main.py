@@ -1018,28 +1018,33 @@ class MainWindow(QMainWindow):
 
     
     def _apply_win_round(self):
+        """窗口圆角：Win11 DWM；失败时用样式表圆角控件。"""
         try:
             import ctypes
             from ctypes import wintypes
             hwnd = int(self.winId())
-            DWMWA_WINDOW_CORNER_PREFERENCE = 33
-            DWMWCP_ROUND = 2
-            pref = ctypes.c_int(DWMWCP_ROUND)
+            # DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2
+            pref = ctypes.c_int(2)
             ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                wintypes.HWND(hwnd), DWMWA_WINDOW_CORNER_PREFERENCE,
-                ctypes.byref(pref), ctypes.sizeof(pref)
+                wintypes.HWND(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref)
             )
         except Exception:
             pass
         try:
-            self.setStyleSheet((self.styleSheet() or "") + """
-                QPushButton,QToolButton,QLineEdit,QComboBox,QFrame,QGroupBox,QTextEdit {
-                    border-radius: 8px;
-                }
-                QHeaderView::section { border-radius: 4px; }
-            """)
+            extra = """
+            QPushButton,QToolButton{border-radius:10px;}
+            QLineEdit,QComboBox,QSpinBox{border-radius:8px;padding:4px 8px;}
+            QFrame,QGroupBox{border-radius:10px;}
+            QTableWidget{border-radius:8px;border:1px solid #E5E7EB;}
+            QHeaderView::section{border-radius:4px;padding:4px;background:#F1F5F9;}
+            QTextEdit{border-radius:8px;}
+            QMenu{border-radius:8px;}
+            QComboBox QAbstractItemView{border-radius:8px;background:#fff;}
+            """
+            self.setStyleSheet((self.styleSheet() or "") + extra)
         except Exception:
             pass
+
 
     def set_icon_state(self, state: str):
         """五角星状态图标：始终从 icons/logo-*.png 加载，透明底。"""

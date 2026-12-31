@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.23"
+APP_VERSION = "0.1.24"
 
 
 def list_available_cores():
@@ -552,61 +552,72 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
     # ---- 扁平 outbound settings（Xray 26 强制）----
     outbound: Dict[str, Any] = {"tag": "proxy", "protocol": proto}
 
+    # 对标 v2rayN / Xray 标准：VMess/VLESS 用 vnext，Trojan/SS 用 servers
     if proto == "vmess":
         outbound["settings"] = {
-            "address": address,
-            "port": port,
-            "id": str(node.get("uuid") or node.get("id") or ""),
-            "alterId": int(node.get("alterId") or node.get("aid") or 0),
-            "security": str(node.get("scy") or node.get("security") or "auto"),
+            "vnext": [{
+                "address": address,
+                "port": port,
+                "users": [{
+                    "id": str(node.get("uuid") or node.get("id") or ""),
+                    "alterId": int(node.get("alterId") or node.get("aid") or 0),
+                    "security": str(node.get("scy") or node.get("cipher") or "auto"),
+                    "level": 0,
+                }],
+            }]
         }
         outbound["streamSettings"] = stream
     elif proto == "vless":
-        settings: Dict[str, Any] = {
-            "address": address,
-            "port": port,
+        user: Dict[str, Any] = {
             "id": str(node.get("uuid") or node.get("id") or ""),
             "encryption": "none",
+            "level": 0,
         }
         if node.get("flow"):
-            settings["flow"] = node.get("flow")
-        outbound["settings"] = settings
+            user["flow"] = str(node.get("flow"))
+        outbound["settings"] = {
+            "vnext": [{
+                "address": address,
+                "port": port,
+                "users": [user],
+            }]
+        }
         outbound["streamSettings"] = stream
     elif proto == "trojan":
         outbound["settings"] = {
-            "address": address,
-            "port": port,
-            "password": str(node.get("password") or node.get("uuid") or ""),
+            "servers": [{
+                "address": address,
+                "port": port,
+                "password": str(node.get("password") or node.get("id") or ""),
+                "level": 0,
+            }]
         }
         outbound["streamSettings"] = stream
     elif proto == "shadowsocks":
         outbound["settings"] = {
+            "servers": [{
+                "address": address,
+                "port": port,
+                "method": str(node.get("method") or node.get("cipher") or "aes-128-gcm"),
+                "password": str(node.get("password") or ""),
+                "level": 0,
+            }]
+        }
+        outbound["streamSettings"] = {"network": "tcp", "security": "none"}
+    elif proto in ("socks", "http"):
+        server: Dict[str, Any] = {
             "address": address,
             "port": port,
-            "method": str(node.get("method") or "aes-128-gcm"),
-            "password": str(node.get("password") or ""),
         }
-        # ss 通常无额外 stream
-        outbound["streamSettings"] = {"network": "tcp", "security": "none"}
-    elif proto == "socks":
-        settings = {
-            "address": address,
-            "port": int(node.get("port") or 1080),
-        }
-        if node.get("user") or node.get("password"):
-            settings["user"] = str(node.get("user") or "")
-            settings["pass"] = str(node.get("password") or "")
-        outbound["settings"] = settings
-        outbound["streamSettings"] = {"network": "tcp", "security": "none"}
-    elif proto == "http":
-        settings = {
-            "address": address,
-            "port": int(node.get("port") or 80),
-        }
-        if node.get("user") or node.get("password"):
-            settings["user"] = str(node.get("user") or "")
-            settings["pass"] = str(node.get("password") or "")
-        outbound["settings"] = settings
+        users = []
+        if node.get("user") or node.get("username"):
+            users.append({
+                "user": str(node.get("user") or node.get("username") or ""),
+                "pass": str(node.get("pass") or node.get("password") or ""),
+            })
+        if users:
+            server["users"] = users
+        outbound["settings"] = {"servers": [server]}
         outbound["streamSettings"] = {"network": "tcp", "security": "none"}
     else:
         outbound = {"tag": "proxy", "protocol": "freedom", "settings": {}}
@@ -624,6 +635,13 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
 
     return {
         "log": {"loglevel": "warning"},
+        "dns": {
+            "servers": [
+                "8.8.8.8",
+                "1.1.1.1",
+                "localhost"
+            ]
+        },
         "inbounds": [
             {
                 "tag": "socks",
