@@ -214,15 +214,20 @@ def _make_tool_icon(kind: str, size: int = 16, color="#1F2937") -> QIcon:
     p.setBrush(Qt.NoBrush)
     s = float(size)
     if kind == "pencil":
-        # 笔身：左下 → 右上
-        p.drawLine(QPointF(s*0.26, s*0.74), QPointF(s*0.68, s*0.32))
-        path = QPainterPath()
-        path.moveTo(s*0.26, s*0.74)
-        path.lineTo(s*0.16, s*0.88)
-        path.lineTo(s*0.36, s*0.80)
-        path.closeSubpath()
-        p.fillPath(path, QBrush(QColor(color)))
-        p.drawLine(QPointF(s*0.60, s*0.24), QPointF(s*0.76, s*0.40))
+        # 对标常见「编辑」笔形（斜笔+笔尖）
+        pen.setWidthF(2.0)
+        p.setPen(pen)
+        p.drawLine(QPointF(s*0.32, s*0.68), QPointF(s*0.74, s*0.26))
+        tip = QPainterPath()
+        tip.moveTo(s*0.30, s*0.70)
+        tip.lineTo(s*0.16, s*0.90)
+        tip.lineTo(s*0.38, s*0.78)
+        tip.closeSubpath()
+        p.fillPath(tip, QBrush(QColor(color)))
+        p.drawLine(QPointF(s*0.66, s*0.18), QPointF(s*0.84, s*0.36))
+        pen.setWidthF(1.2)
+        p.setPen(pen)
+        p.drawLine(QPointF(s*0.40, s*0.60), QPointF(s*0.58, s*0.42))
     elif kind == "plus":
         p.drawLine(QPointF(s*0.5, s*0.22), QPointF(s*0.5, s*0.78))
         p.drawLine(QPointF(s*0.22, s*0.5), QPointF(s*0.78, s*0.5))
@@ -471,7 +476,7 @@ class MainWindow(QMainWindow):
         mb.addAction("⟳  重启服务").triggered.connect(self._on_restart_core)
         mb.addAction("✕  关闭").triggered.connect(self.close)
 
-        m_more = mb.addMenu("···")
+        m_more = mb.addMenu("⋮")
         for label in ("主题", "颜色", "字体大小", "语言（需重启）  简体中文"):
             m_more.addAction(label, lambda: self._ui_log("外观选项后续接入"))
 
@@ -635,7 +640,10 @@ class MainWindow(QMainWindow):
         self.table.horizontalHeader().setMinimumSectionSize(40)
         self.table.horizontalHeader().setDefaultSectionSize(90)
         self.table.horizontalHeader().setStretchLastSection(False)
-        self.table.setSortingEnabled(True)
+        self.table.setSortingEnabled(False)  # 改用自定义排序，避免显示错乱
+        self.table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
+        self._sort_col = -1
+        self._sort_asc = True
         self.table.doubleClicked.connect(self._on_node_dblclick)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
@@ -1108,7 +1116,8 @@ class MainWindow(QMainWindow):
                     self._rebuild_group_chips()
                 self.current_node = best
                 self._refresh_table()
-                self._select_node_in_table(best)
+                from PySide6.QtCore import QTimer
+                QTimer.singleShot(50, lambda: self._select_node_in_table(best))
                 if hasattr(self, "sb_node"):
                     self.sb_node.setText(f"当前节点: {best.get('name') or best.get('address')}")
             else:
@@ -1131,6 +1140,50 @@ class MainWindow(QMainWindow):
                         cell.setBackground(QColor("#DBEAFE"))
                 break
 
+
+
+    def _on_header_clicked(self, col: int):
+        """点击表头：按该列排序（延迟用数值，超时垫底）"""
+        if self._sort_col == col:
+            self._sort_asc = not self._sort_asc
+        else:
+            self._sort_col = col
+            self._sort_asc = True
+        # 仅对当前可见组内节点排序
+        def key_fn(n):
+            if col == 1:
+                return str(n.get("protocol") or "").lower()
+            if col == 2:
+                return str(n.get("name") or "").lower()
+            if col == 3:
+                return str(n.get("address") or "").lower()
+            if col == 4:
+                try: return int(n.get("port") or 0)
+                except Exception: return 0
+            if col == 5:
+                return str(n.get("network") or n.get("transport") or "").lower()
+            if col == 6:
+                return str(n.get("tls") or "").lower()
+            if col == 7:
+                return str(n.get("_group") or n.get("group") or "").lower()
+            if col == 8:
+                lat = n.get("latency")
+                if isinstance(lat, int) and lat >= 0:
+                    return lat
+                return 10**9
+            if col == 9:
+                return str(n.get("speed") or "")
+            return str(n.get("name") or "")
+        # 稳定排序：只重排 self.nodes 中当前组相关，或全体
+        try:
+            self.nodes.sort(key=key_fn, reverse=not self._sort_asc)
+        except Exception:
+            pass
+        self._refresh_table()
+        # 表头指示
+        hdr = self.table.horizontalHeader()
+        hdr.setSortIndicator(col, Qt.AscendingOrder if self._sort_asc else Qt.DescendingOrder)
+        hdr.setSortIndicatorShown(True)
 
     def _refresh_table(self, filter_kw: str = None):
         kw = (filter_kw if filter_kw is not None else self.ed_search.text()).strip().lower()
@@ -1184,24 +1237,29 @@ class MainWindow(QMainWindow):
                 item = QTableWidgetItem(str(v))
                 item.setData(Qt.UserRole, eng.node_key(n))
                 if col == 0:
-                    item.setData(Qt.EditRole, shown + 1)
+                    item.setData(Qt.DisplayRole, str(shown + 1))
+                    item.setData(Qt.UserRole + 1, shown + 1)
                 elif col == 4:
                     try:
-                        item.setData(Qt.EditRole, int(n.get("port") or 0))
+                        port_v = int(n.get("port") or 0)
                     except Exception:
-                        item.setData(Qt.EditRole, 0)
+                        port_v = 0
+                    item.setData(Qt.DisplayRole, str(n.get("port") or ""))
+                    item.setData(Qt.UserRole + 1, port_v)
                 elif col == 8:
+                    # DisplayRole 显示文案；UserRole+1 存排序值（避免界面出现 1000000000）
                     if isinstance(lat, int) and lat >= 0:
-                        item.setData(Qt.EditRole, lat)
+                        item.setData(Qt.DisplayRole, str(lat))
+                        item.setData(Qt.UserRole + 1, lat)
                         if lat < 200:
                             item.setForeground(QColor("#16A34A"))
                     else:
-                        item.setData(Qt.EditRole, 10**9)  # 超时排后
+                        item.setData(Qt.DisplayRole, "超时" if lat == -1 else "-")
+                        item.setData(Qt.UserRole + 1, 10**9)
                         if lat == -1:
                             item.setForeground(QColor("#DC2626"))
                 self.table.setItem(row, col, item)
             shown += 1
-        self.table.setSortingEnabled(True)
         self._renumber_rows()
         try:
             self.table.horizontalHeader().sortIndicatorChanged.disconnect()
@@ -1285,18 +1343,29 @@ class MainWindow(QMainWindow):
         self._ui_log("正在拉取…")
         try:
             if url.startswith("http://") or url.startswith("https://"):
-                nodes = eng.fetch_subscription(url)
+                nodes = eng.fetch_subscription(url)  # 内部按 host 生成 在线:host
             else:
                 nodes = eng.parse_share_links(url)
+                for n in nodes:
+                    n.setdefault("_group", "单节点")
+                    n.setdefault("group", "单节点")
         except Exception as e:
             self._ui_log(f"加载失败: {e}", "ERROR")
             return
         if not nodes:
             self._ui_log("未解析到节点", "WARN")
             return
+        # 跳到本次导入的分组
+        new_g = None
+        for n in nodes:
+            new_g = str(n.get("_group") or n.get("group") or "") or new_g
         self._merge_nodes(nodes)
+        if new_g:
+            self._active_group = new_g
+            self._rebuild_group_chips()
+            self._refresh_table()
         self.ed_url.clear()
-        self._ui_log(f"加载完成，当前共 {len(self.nodes)} 节点")
+        self._ui_log(f"加载完成，当前共 {len(self.nodes)} 节点 → 分组「{new_g or '默认'}」")
 
     def _merge_nodes(self, nodes: list):
         exist = {eng.node_key(n) for n in self.nodes}
@@ -1315,21 +1384,144 @@ class MainWindow(QMainWindow):
     def _on_update_subs(self, via_proxy: bool, all_subs: bool):
         self._ui_log(f"更新订阅（{'全部' if all_subs else '当前'}，{'经代理' if via_proxy else '直连'}）— 框架占位，请用加载/导入")
 
+
     def _on_group_settings(self):
-        menu = QMenu(self)
-        menu.addAction("从 URL 加载订阅…", self._prompt_load_url)
-        menu.addAction("导入本地文件…", self._on_import_local)
-        menu.addSeparator()
-        menu.addAction("添加分组", self._on_add_group)
-        # 在编辑按钮下方弹出
-        menu.exec(self.btn_edit_grp.mapToGlobal(self.btn_edit_grp.rect().bottomLeft()))
+        """笔：编辑当前选中的订阅分组（对标 v2rayN）"""
+        gname = self._active_group
+        if not gname or gname == "所有":
+            # 选第一个非「所有」
+            others = [g for g in self._groups if g != "所有"]
+            if not others:
+                self._ui_log("请先添加或选中一个订阅分组", "WARN")
+                return
+            gname = others[0]
+        self._open_group_dialog(edit_name=gname)
 
     def _on_add_grp_menu(self):
-        menu = QMenu(self)
-        menu.addAction("添加分组", self._on_add_group)
-        menu.addAction("从 URL 加载订阅…", self._prompt_load_url)
-        menu.addAction("导入本地文件…", self._on_import_local)
-        menu.exec(self.btn_add_grp.mapToGlobal(self.btn_add_grp.rect().bottomLeft()))
+        """加号：添加全新订阅分组（对标 v2rayN）"""
+        self._open_group_dialog(edit_name=None)
+
+    def _open_group_dialog(self, edit_name: str = None):
+        from PySide6.QtWidgets import (
+            QDialog, QFormLayout, QDialogButtonBox, QSpinBox, QCheckBox, QLabel
+        )
+        dlg = QDialog(self)
+        dlg.setWindowTitle("订阅分组设置")
+        dlg.setMinimumWidth(480)
+        dlg.setStyleSheet(
+            "QDialog{background:#F5F5F5;}"
+            "QLineEdit,QSpinBox,QComboBox,QTextEdit{border:1px solid #D1D5DB;border-radius:8px;padding:6px 10px;background:white;}"
+            "QPushButton{border-radius:8px;padding:8px 18px;}"
+        )
+        form = QFormLayout(dlg)
+        form.setSpacing(10)
+        form.setContentsMargins(20, 16, 20, 16)
+
+        ed_alias = QLineEdit()
+        ed_alias.setPlaceholderText("分组别名")
+        ed_url = QLineEdit()
+        ed_url.setPlaceholderText("普通分组此处请留空")
+        chk_upd = QCheckBox("启用更新")
+        sp_interval = QSpinBox(); sp_interval.setRange(0, 10080); sp_interval.setValue(0)
+        sp_interval.setPrefix("间隔(分钟) ")
+        ed_filter = QLineEdit(); ed_filter.setPlaceholderText("普通分组此处请留空")
+        ed_ua = QLineEdit(); ed_ua.setPlaceholderText("普通分组此处请留空")
+        ed_remark = QLineEdit(); ed_remark.setPlaceholderText("备注备忘")
+        sp_sort = QSpinBox(); sp_sort.setRange(0, 999); sp_sort.setValue(0)
+
+        # 预填编辑
+        meta = getattr(self, "_group_meta", {}).get(edit_name or "", {})
+        if edit_name:
+            ed_alias.setText(edit_name)
+            ed_url.setText(meta.get("url", ""))
+            chk_upd.setChecked(bool(meta.get("auto_update")))
+            sp_interval.setValue(int(meta.get("interval") or 0))
+            ed_filter.setText(meta.get("filter", ""))
+            ed_ua.setText(meta.get("ua", ""))
+            ed_remark.setText(meta.get("remark", ""))
+            sp_sort.setValue(int(meta.get("sort") or 0))
+
+        form.addRow("别名", ed_alias)
+        form.addRow("可选地址 (Url)", ed_url)
+        row_upd = QHBoxLayout()
+        row_upd.addWidget(chk_upd)
+        row_upd.addWidget(sp_interval)
+        form.addRow("启用更新", row_upd)
+        form.addRow("别名正则过滤", ed_filter)
+        form.addRow("User Agent(可选)", ed_ua)
+        form.addRow("排序", sp_sort)
+        form.addRow("备注备忘", ed_remark)
+
+        tips = QLabel("填写 URL 后点确定将拉取订阅并写入该分组；仅改别名则重命名分组。")
+        tips.setWordWrap(True)
+        tips.setStyleSheet("color:#6B7280;font-size:12px;")
+        form.addRow(tips)
+
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("确定")
+        bb.button(QDialogButtonBox.Cancel).setText("取消")
+        bb.button(QDialogButtonBox.Ok).setStyleSheet("background:#3B82F6;color:white;border-radius:8px;")
+        form.addRow(bb)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        if dlg.exec() != QDialog.Accepted:
+            return
+
+        alias = ed_alias.text().strip()
+        if not alias:
+            self._ui_log("别名不能为空", "WARN")
+            return
+        url = ed_url.text().strip()
+        if not hasattr(self, "_group_meta"):
+            self._group_meta = {}
+
+        if edit_name and edit_name != alias:
+            # 重命名分组：节点 _group 字段同步
+            for n in self.nodes:
+                if str(n.get("_group") or n.get("group") or "") == edit_name:
+                    n["_group"] = alias
+                    n["group"] = alias
+            if edit_name in self._groups:
+                self._groups = [("所有" if g == "所有" else (alias if g == edit_name else g)) for g in self._groups]
+            meta_old = self._group_meta.pop(edit_name, {})
+            self._group_meta[alias] = meta_old
+            if self._active_group == edit_name:
+                self._active_group = alias
+
+        if alias not in self._groups:
+            self._groups.append(alias)
+
+        self._group_meta[alias] = {
+            "url": url,
+            "auto_update": chk_upd.isChecked(),
+            "interval": sp_interval.value(),
+            "filter": ed_filter.text().strip(),
+            "ua": ed_ua.text().strip(),
+            "remark": ed_remark.text().strip(),
+            "sort": sp_sort.value(),
+        }
+
+        if url.startswith("http://") or url.startswith("https://"):
+            self._ui_log(f"正在拉取订阅 → 分组「{alias}」…")
+            try:
+                nodes = eng.fetch_subscription(url, group_name=alias)
+            except Exception as e:
+                self._ui_log(f"加载失败: {e}", "ERROR")
+                nodes = []
+            if nodes:
+                # 同组替换：先删该组旧节点再合并
+                self.nodes = [n for n in self.nodes if str(n.get("_group") or n.get("group") or "") != alias]
+                self._merge_nodes(nodes)
+                self._active_group = alias
+                self._ui_log(f"分组「{alias}」已更新，节点 {len(nodes)} 个")
+            else:
+                self._ui_log("未解析到节点", "WARN")
+        else:
+            self._rebuild_group_chips()
+            self._save_state()
+            self._refresh_table()
+            self._ui_log(f"分组「{alias}」已保存")
+
 
     def _on_add_group(self):
         from PySide6.QtWidgets import QInputDialog

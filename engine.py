@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.12"
+APP_VERSION = "0.1.13"
 APP_NAME = "Orbit"
 
 def get_base_dir() -> Path:
@@ -507,12 +507,12 @@ def parse_local_file(path: str):
     return nodes or []
 
 
-def fetch_subscription(url: str):
+def fetch_subscription(url: str, group_name: str = None):
+    """拉取订阅；每条 URL 独立分组，避免互相覆盖。"""
     req = urllib.request.Request(url, headers={"User-Agent": "Orbit/0.1"})
     with urllib.request.urlopen(req, timeout=20) as r:
         raw = r.read()
     text = raw.decode("utf-8", errors="ignore")
-    # base64 body?
     try:
         import base64
         dec = base64.b64decode(text.strip() + "===")
@@ -520,11 +520,23 @@ def fetch_subscription(url: str):
             text = dec.decode("utf-8", errors="ignore")
     except Exception:
         pass
+    # 分组名：优先调用方指定，否则 在线:host
+    if not group_name:
+        try:
+            from urllib.parse import urlparse
+            host = urlparse(url).hostname or "sub"
+            group_name = f"在线:{host}"
+        except Exception:
+            group_name = "在线订阅"
     nodes = parse_nodes_any(text)
     for n in nodes:
-        n.setdefault("_group", "在线订阅")
+        n["_group"] = group_name
+        n["group"] = group_name
     if not nodes and ("proxies:" in text or "proxy-groups:" in text):
-        nodes = parse_clash_yaml(text, group="在线订阅")
+        nodes = parse_clash_yaml(text, group=group_name)
+        for n in nodes:
+            n["_group"] = group_name
+            n["group"] = group_name
     return nodes or []
 
 
