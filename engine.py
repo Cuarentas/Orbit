@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.18"
+APP_VERSION = "0.1.19"
 
 
 def list_available_cores():
@@ -620,19 +620,20 @@ def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10
     if sys.platform != "win32":
         return "非 Windows"
     try:
-        import winreg
+        import winreg, ctypes
         key = winreg.OpenKey(
             winreg.HKEY_CURRENT_USER,
             r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
             0, winreg.KEY_SET_VALUE,
         )
         if enable:
+            # 浏览器走 HTTP 代理端口；需核心在 http_port 监听 HTTP
             server = f"127.0.0.1:{http_port}"
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1)
             winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, server)
             winreg.SetValueEx(
                 key, "ProxyOverride", 0, winreg.REG_SZ,
-                "localhost;127.*;10.*;172.16.*;192.168.*;<local>",
+                "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.2*;172.30.*;172.31.*;192.168.*;<local>",
             )
         else:
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
@@ -641,17 +642,17 @@ def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10
             except Exception:
                 pass
         winreg.CloseKey(key)
-        # 通知系统立即生效（否则浏览器仍用旧代理）
+        # 通知系统立即生效
         try:
-            import ctypes
-            InternetSetOptionW = ctypes.windll.wininet.InternetSetOptionW
-            InternetSetOptionW(0, 39, 0, 0)  # SETTINGS_CHANGED
-            InternetSetOptionW(0, 37, 0, 0)  # REFRESH
+            internet_set_option = ctypes.windll.Wininet.InternetSetOptionW
+            internet_set_option(0, 39, 0, 0)  # SETTINGS_CHANGED
+            internet_set_option(0, 37, 0, 0)  # REFRESH
         except Exception:
             pass
         return "ok"
     except Exception as e:
-        return str(e)
+        return f"失败: {e}"
+
 
 
 def port_in_use(port: int) -> bool:
@@ -915,7 +916,7 @@ def build_singbox_config(node: dict, socks_port: int = 10808, http_port: int = 1
     else:
         outbound = {"tag": tag, "type": "direct"}
 
-    # sing-box 1.8+：socks/http 入站不要写 udp 字段
+    # mixed 收 SOCKS；http 收浏览器系统代理（必须有，否则 ProxyServer:http_port 无监听）
     return {
         "log": {"level": "warn"},
         "inbounds": [
@@ -924,6 +925,12 @@ def build_singbox_config(node: dict, socks_port: int = 10808, http_port: int = 1
                 "tag": "mixed-in",
                 "listen": listen,
                 "listen_port": int(socks_port),
+            },
+            {
+                "type": "http",
+                "tag": "http-in",
+                "listen": listen,
+                "listen_port": int(http_port),
             },
         ],
         "outbounds": [
@@ -1007,3 +1014,35 @@ def build_mihomo_config(node: dict, socks_port: int = 10808, http_port: int = 10
         "rules": ["GEOIP,CN,DIRECT", "MATCH,PROXY"],
     }
 
+
+
+def get_core_version(exe_path: str) -> str:
+    import subprocess, re as _re
+    if not exe_path:
+        return ""
+    try:
+        r = subprocess.run(
+            [exe_path, "version"], capture_output=True, text=True, timeout=4,
+            creationflags=0x08000000 if sys.platform == "win32" else 0,
+        )
+        text = (r.stdout or "") + "\n" + (r.stderr or "")
+        m = _re.search(r"(\d+\.\d+\.\d+)", text)
+        if m:
+            return m.group(1)
+        m = _re.search(r"[Vv]ersion[:\s]+([^\s]+)", text)
+        if m:
+            return m.group(1)[:20]
+    except Exception:
+        pass
+    try:
+        r = subprocess.run(
+            [exe_path, "-version"], capture_output=True, text=True, timeout=4,
+            creationflags=0x08000000 if sys.platform == "win32" else 0,
+        )
+        text = (r.stdout or "") + "\n" + (r.stderr or "")
+        m = _re.search(r"(\d+\.\d+\.\d+)", text)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return ""

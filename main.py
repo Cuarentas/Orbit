@@ -79,10 +79,12 @@ class StartWorker(QThread):
         try:
             key, exe = eng.pick_core_for_node(self.node)
             self.core_key = key or "xray"
+            self.core_path = exe or ""
             if not exe:
                 # 回退 find
                 exe = eng.find_core_exe("xray") or eng.find_core_exe("xray-core")
                 self.core_key = "xray"
+                self.core_path = exe or ""
             if not exe:
                 msg = "未找到可用核心（xray / sing-box / mihomo），请放入 core 目录"
                 try:
@@ -240,6 +242,8 @@ def _make_tool_icon(kind: str, size: int = 16, color="#1F2937") -> QIcon:
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
+    if kind in ('pencil', 'edit', 'pen'):
+        p.translate(size, 0); p.scale(-1, 1)  # 纠正镜像
     pen = QPen(QColor(color))
     pen.setWidthF(1.7)
     pen.setCapStyle(Qt.RoundCap)
@@ -465,11 +469,12 @@ class MainWindow(QMainWindow):
             pass
         core_part = ""
         if getattr(self, "running", False):
-            ck = getattr(self, "_running_core", None) or ""
-            cv = getattr(self, "_running_core_ver", None) or ""
+            ck = getattr(self, "_running_core", "") or ""
+            cv = getattr(self, "_running_core_ver", "") or ""
             if ck:
                 core_part = f" · {ck}" + (f" {cv}" if cv else "")
         self.setWindowTitle(f"Orbit v{ver}{admin}{core_part}")
+
 
 
     def _is_admin(self) -> bool:
@@ -507,7 +512,9 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         self.setStyleSheet(
             "QMainWindow{background:#F3F4F6;border-radius:12px;}"
+            "QDialog{border-radius:12px;}"
             "QPushButton{border-radius:10px;}"
+            "QToolButton{border-radius:14px;}"
             "QLineEdit{border-radius:12px;}"
             "QComboBox{border-radius:10px;padding:4px 8px;}"
             "QComboBox QAbstractItemView{border-radius:8px;}"
@@ -670,7 +677,7 @@ class MainWindow(QMainWindow):
         self._grp_outer.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(self._grp_outer, 1)
 
-        self.btn_edit_grp = self._text_circle_btn("✎", "编辑订阅分组")
+        self.btn_edit_grp = self._text_circle_btn("✏️", "编辑订阅分组")
         self.btn_add_grp = self._circle_btn("plus", "添加订阅分组")
         self.btn_edit_grp.clicked.connect(self._on_group_settings)
         self.btn_add_grp.clicked.connect(self._on_add_grp_menu)
@@ -1007,37 +1014,43 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(icon)
 
     def set_icon_state(self, state: str):
-        if state != "disconnected" and getattr(self, "icon_anim", None):
-            try:
-                self.icon_anim.set_state(state)
-                return
-            except Exception:
-                pass
-        # 回退：无白底的纯色图标
+        self._icon_state = state
         try:
-            from PySide6.QtGui import QPainter, QColor, QBrush, QPen, QPixmap, QIcon
-            from PySide6.QtCore import Qt as _Qt
-            pm = QPixmap(64, 64)
-            pm.fill(_Qt.transparent)
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.Antialiasing)
-            color = {"connected": "#2563EB", "connecting": "#3B82F6", "disconnected": "#64748B", "warning": "#DC2626", "tun": "#7C3AED"}.get(state, "#64748B")
-            p.setBrush(QBrush(QColor(color)))
-            p.setPen(QPen(QColor(color).darker(110), 2))
-            p.drawEllipse(4, 4, 56, 56)
-            p.setPen(QPen(QColor("#FFFFFF"), 3))
-            # 简易星形
-            p.drawLine(32, 14, 32, 50)
-            p.drawLine(14, 32, 50, 32)
-            p.drawLine(20, 20, 44, 44)
-            p.drawLine(44, 20, 20, 44)
-            p.end()
-            icon = QIcon(pm)
-            if getattr(self, "tray", None):
-                self.tray.setIcon(icon)
-            self.setWindowIcon(icon)
+            if getattr(self, "icon_anim", None):
+                if state == "disconnected":
+                    try: self.icon_anim.timer.stop()
+                    except Exception: pass
+                    try: self.icon_anim.set_state("disconnected")
+                    except Exception: pass
+                else:
+                    self.icon_anim.set_state(state)
+                    return
         except Exception:
             pass
+        try:
+            from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPen
+            from PySide6.QtCore import Qt as _Qt
+            pm = QPixmap(64, 64)
+            pm.fill(_Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            if state == "disconnected":
+                p.setPen(QPen(QColor("#94A3B8"), 3)); p.setBrush(QColor("#E2E8F0"))
+            elif state == "tun":
+                p.setPen(QPen(QColor("#7C3AED"), 3)); p.setBrush(QColor("#A78BFA"))
+            elif state == "warning":
+                p.setPen(QPen(QColor("#DC2626"), 3)); p.setBrush(QColor("#FCA5A5"))
+            else:
+                p.setPen(QPen(QColor("#2563EB"), 3)); p.setBrush(QColor("#60A5FA"))
+            p.drawEllipse(6, 6, 52, 52)
+            p.end()
+            ic = QIcon(pm)
+            if getattr(self, "tray", None):
+                self.tray.setIcon(ic)
+            self.setWindowIcon(ic)
+        except Exception:
+            pass
+
 
     def _on_tray_activated(self, reason):
         if reason == QSystemTrayIcon.Trigger:
@@ -1294,7 +1307,7 @@ class MainWindow(QMainWindow):
                     nn["latency"] = ms
                     return idx, nn
 
-                with ThreadPoolExecutor(max_workers=workers) as ex:
+                with ThreadPoolExecutor(max_workers=32) as ex:
                     futs = [ex.submit(_one, (i, n)) for i, n in enumerate(self.nodes)]
                     for fut in as_completed(futs):
                         idx, nn = fut.result()
@@ -1846,6 +1859,7 @@ class MainWindow(QMainWindow):
                     self.sp_http.blockSignals(False)
             except Exception:
                 pass
+            self.set_icon_state("disconnected")
             self._ui_log("已清除系统代理，代理已停止")
             self._apply_status()
         elif "自动配置" in text or text.strip() == "系统代理":
@@ -2164,9 +2178,11 @@ class MainWindow(QMainWindow):
             self.proxy_proc = getattr(self._start_worker, "proc", None)
             try:
                 self._running_core = getattr(self._start_worker, "core_key", "") or "xray"
+                exe = getattr(self._start_worker, "core_path", "") or ""
+                self._running_core_ver = eng.get_core_version(exe) if exe else ""
             except Exception:
-                self._running_core = "xray"
-            self._running_core_ver = ""
+                self._running_core = getattr(self, "_running_core", "xray") or "xray"
+                self._running_core_ver = ""
             self.lbl_status.setText("运行中")
             self.lbl_status.setStyleSheet("color:#16A34A;font-weight:bold;")
             self._update_title()
@@ -2211,6 +2227,10 @@ class MainWindow(QMainWindow):
         self.running = False
         self._running_core = ""
         self._running_core_ver = ""
+        try:
+            self.set_icon_state("disconnected")
+        except Exception:
+            pass
         try:
             self._update_title()
         except Exception:
