@@ -62,6 +62,7 @@ class LatencyWorker(QThread):
 
 
 
+
 class StartWorker(QThread):
     log = Signal(str, str)
     done = Signal(bool, str)
@@ -72,58 +73,91 @@ class StartWorker(QThread):
         self.socks = socks
         self.http = http
         self.proc = None
+        self.core_key = "xray"
 
     def run(self):
         try:
-            exe = eng.find_core_exe("xray") or eng.find_core_exe("xray-core")
+            key, exe = eng.pick_core_for_node(self.node)
+            self.core_key = key or "xray"
             if not exe:
-                msg = "未找到 core/xray.exe，请将 Xray 放入 core 目录"
+                # 回退 find
+                exe = eng.find_core_exe("xray") or eng.find_core_exe("xray-core")
+                self.core_key = "xray"
+            if not exe:
+                msg = "未找到可用核心（xray / sing-box / mihomo），请放入 core 目录"
                 try:
                     eng.write_log(msg, "ERROR")
                 except Exception:
                     pass
                 self.done.emit(False, msg)
                 return
-            cfg = eng.build_xray_config(self.node, self.socks, self.http)
-            cfg_path = eng.get_core_dir() / "config.json"
-            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-            self.log.emit("配置已生成", "info")
-            import subprocess, time
-            self.proc = subprocess.Popen(
-                [str(exe), "run", "-c", str(cfg_path)],
-                cwd=str(eng.get_core_dir()),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            time.sleep(0.7)
-            if self.proc.poll() is not None:
-                out, _ = self.proc.communicate(timeout=3)
-                text = (out or b"").decode("utf-8", errors="replace")
+
+            core_dir = eng.get_core_dir()
+            if self.core_key == "sing-box":
+                cfg = eng.build_singbox_config(self.node, self.socks, self.http)
+                cfg_path = core_dir / "singbox-config.json"
+                cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+                cmd = [exe, "run", "-c", str(cfg_path)]
+            elif self.core_key == "mihomo":
+                cfg = eng.build_mihomo_config(self.node, self.socks, self.http)
+                cfg_path = core_dir / "mihomo-config.yaml"
+                # 简易 YAML
                 try:
-                    eng.write_core_log("xray", text)
-                    eng.write_log("Xray 启动失败，详见 logs/core-*.log", "ERROR")
+                    import yaml  # type: ignore
+                    cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
+                except Exception:
+                    # 无 pyyaml 时用 JSON 后缀仍可被部分版本读取；再退回写伪 YAML
+                    lines = ["mixed-port: %d" % self.socks, "allow-lan: false", "mode: rule", "log-level: warning"]
+                    cfg_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                    # 仍写 json 旁路
+                    (core_dir / "mihomo-config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+                    cfg_path = core_dir / "mihomo-config.json"
+                cmd = [exe, "-f", str(cfg_path)]
+            elif self.core_key == "hysteria":
+                # hy2 简单客户端配置
+                cfg = {
+                    "server": f"{self.node.get('address')}:{self.node.get('port')}",
+                    "auth": self.node.get("password") or self.node.get("auth") or "",
+                    "tls": {"sni": self.node.get("sni") or self.node.get("host") or self.node.get("address"), "insecure": True},
+                    "socks5": {"listen": f"127.0.0.1:{self.socks}"},
+                    "http": {"listen": f"127.0.0.1:{self.http}"},
+                }
+                cfg_path = core_dir / "hy2-config.json"
+                cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+                cmd = [exe, "client", "-c", str(cfg_path)]
+            else:
+                cfg = eng.build_xray_config(self.node, self.socks, self.http)
+                cfg_path = core_dir / "config.json"
+                cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+                cmd = [exe, "run", "-config", str(cfg_path)]
+
+            self.log.emit(f"使用核心: {self.core_key} ({Path(exe).name})", "INFO")
+            self.log.emit("配置已生成", "INFO")
+            creation = 0x08000000  # CREATE_NO_WINDOW
+            self.proc = __import__("subprocess").Popen(
+                cmd, cwd=str(core_dir),
+                stdout=__import__("subprocess").PIPE,
+                stderr=__import__("subprocess").STDOUT,
+                creationflags=creation if __import__("sys").platform == "win32" else 0,
+                text=True, encoding="utf-8", errors="replace",
+            )
+            # 稍等看是否秒退
+            try:
+                out, _ = self.proc.communicate(timeout=1.2)
+            except __import__("subprocess").TimeoutExpired:
+                self.done.emit(True, f"{self.core_key} 已启动")
+                return
+            # 秒退 = 失败
+            msg = (out or "").strip() or f"{self.core_key} 启动失败，退出码 {self.proc.returncode}"
+            try:
+                eng.write_core_log(self.core_key, msg)
+            except Exception:
+                try:
+                    eng.write_log(msg, "ERROR")
                 except Exception:
                     pass
-                lines = [ln for ln in text.strip().splitlines() if ln.strip()]
-                tail = " | ".join(lines[-3:]) if lines else "进程已退出"
-                self.done.emit(False, f"Xray 启动失败: {tail}")
-                return
-            try:
-                if hasattr(eng, "set_windows_proxy"):
-                    msg = eng.set_windows_proxy(True, self.socks, self.http)
-                    self.log.emit("系统代理：" + str(msg), "info")
-                elif hasattr(eng, "set_system_proxy"):
-                    eng.set_system_proxy(self.socks, self.http)
-                    self.log.emit("系统代理已设置", "info")
-            except Exception as e:
-                self.log.emit(f"系统代理设置异常: {e}", "warn")
-            self.done.emit(True, "代理已启动")
+            self.done.emit(False, msg[:500])
         except Exception as e:
-            try:
-                eng.write_log(f"启动异常: {e}", "ERROR")
-            except Exception:
-                pass
             self.done.emit(False, f"启动异常: {e}")
 
 
@@ -333,26 +367,82 @@ class MainWindow(QMainWindow):
         self._update_title()
         self.cmb_sysproxy.currentIndexChanged.connect(self._on_sysproxy_changed)
         # 托盘与状态恢复延后，加快首屏
-        QTimer.singleShot(0, self._setup_tray_and_icons)
-        QTimer.singleShot(50, self._load_state)
-        QTimer.singleShot(100, self._apply_status)
+        QTimer.singleShot(30, self._setup_tray_and_icons)
+        QTimer.singleShot(120, self._load_state)
+        QTimer.singleShot(200, self._apply_status)
 
     # ───────── 标题栏文案 ─────────
 
     def keyPressEvent(self, event):
+        """对标 v2rayN：回车 = 正式选定并高亮，不启动代理。启动仅由「自动配置系统代理」或热键。"""
         from PySide6.QtCore import Qt as _Qt
         if event.key() in (_Qt.Key_Return, _Qt.Key_Enter):
             if self.table.hasFocus() or self.table.selectedItems():
-                self._on_node_dblclick()
+                node = self._selected_node()
+                if node:
+                    self._confirm_select_node(node)
                 return
+        if event.key() == _Qt.Key_Delete:
+            try:
+                rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
+                vis = self._visible_nodes()
+                to_del = {id(vis[r]) for r in rows if 0 <= r < len(vis)}
+                if to_del:
+                    self.nodes = [n for n in self.nodes if id(n) not in to_del]
+                    self._refresh_table()
+                    self._ui_log(f"已删除 {len(to_del)} 个节点")
+            except Exception:
+                pass
+            return
         super().keyPressEvent(event)
+
+    def _confirm_select_node(self, node: dict):
+        """正式选定：记录当前节点、高亮行、更新底栏，不启动核心。"""
+        if not node:
+            return
+        self.current_node = node
+        # 高亮对应行
+        try:
+            vis = self._visible_nodes()
+            for r, n in enumerate(vis):
+                if n is node or (
+                    n.get("address") == node.get("address")
+                    and str(n.get("port")) == str(node.get("port"))
+                    and (n.get("name") or "") == (node.get("name") or "")
+                ):
+                    self.table.selectRow(r)
+                    self.table.scrollToItem(self.table.item(r, 0) or self.table.item(r, 1))
+                    break
+        except Exception:
+            pass
+        name = node.get("name") or node.get("remarks") or node.get("address") or ""
+        addr = node.get("address") or ""
+        port = node.get("port") or ""
+        proto = (node.get("protocol") or "").upper()
+        try:
+            self.sb_node.setText(f"[{proto}] {name}({addr}:{port})" if addr else f"当前节点: {name}")
+        except Exception:
+            pass
+        try:
+            lat = node.get("latency")
+            lat_s = f"{lat} ms" if isinstance(lat, int) and lat >= 0 else "-"
+            if hasattr(self, "lbl_latency"):
+                self.lbl_latency.setText(f"当前延迟: {lat_s}")
+            elif hasattr(self, "sb_latency"):
+                self.sb_latency.setText(f"延迟: {lat_s}")
+        except Exception:
+            pass
+        self._ui_log(f"已选定节点: {name}")
+        try:
+            self._apply_status()
+        except Exception:
+            pass
+
 
     def showEvent(self, e):
         super().showEvent(e)
         try:
-            # 强制窗口圆角（Win11）
             import ctypes
-
             hwnd = int(self.winId())
             pref = ctypes.c_int(2)  # DWMWCP_ROUND
             ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
@@ -360,10 +450,23 @@ class MainWindow(QMainWindow):
             pass
 
     def _update_title(self):
+        core_hint = "Xray"
+        try:
+            cores = eng.list_available_cores()
+            if cores:
+                core_hint = "/".join(sorted({k for k, _ in cores}))
+        except Exception:
+            pass
+        ver = getattr(eng, "APP_VERSION", "")
+        admin = ""
+        try:
+            import ctypes
+            if ctypes.windll.shell32.IsUserAnAdmin():
+                admin = " · 以管理员身份运行"
+        except Exception:
+            pass
+        self.setWindowTitle(f"Orbit v{ver}{admin} · {core_hint}")
 
-        admin = " · 以管理员身份运行" if self._is_admin() else ""
-        core = self._core_ver_text()
-        self.setWindowTitle(f"Orbit v{eng.APP_VERSION}{admin}{core}")
 
     def _is_admin(self) -> bool:
         try:
@@ -486,8 +589,27 @@ class MainWindow(QMainWindow):
         m_set.addAction("备份和还原", lambda: self._ui_log("备份还原后续接入"))
         m_set.addAction("打开存储所在的位置", self._open_app_dir)
 
-        m_help = mb.addMenu("？ 帮助")
-        m_help.addAction("关于 Orbit", lambda: self._ui_log(f"Orbit v{eng.APP_VERSION}"))
+        m_help = mb.addMenu("❔ 帮助")
+        m_help.addAction("检查更新", self._check_update)
+        m_help.addSeparator()
+        # 本仓库与内置核心
+        m_help.addAction("Orbit 仓库", lambda: self._open_url("https://github.com/Cuarentas/Orbit"))
+        m_help.addAction("Xray 官网", lambda: self._open_url("https://github.com/XTLS/Xray-core"))
+        m_help.addAction("Sing-box 官网", lambda: self._open_url("https://github.com/SagerNet/sing-box"))
+        m_help.addAction("Mihomo 官网", lambda: self._open_url("https://github.com/MetaCubeX/mihomo"))
+        m_help.addAction("Hysteria2 官网", lambda: self._open_url("https://github.com/apernet/hysteria"))
+        m_help.addSeparator()
+        # 其他可选核心（需自行放入 core/）
+        m_help.addAction("V2fly v5 官网", lambda: self._open_url("https://github.com/v2fly/v2ray-core"))
+        m_help.addAction("Naiveproxy 官网", lambda: self._open_url("https://github.com/klzgrad/naiveproxy"))
+        m_help.addAction("Tuic 官网", lambda: self._open_url("https://github.com/tuic-protocol/tuic"))
+        m_help.addAction("Juicity 官网", lambda: self._open_url("https://github.com/juicity/juicity"))
+        m_help.addAction("Brook 官网", lambda: self._open_url("https://github.com/txthinking/brook"))
+        m_help.addAction("Overtls 官网", lambda: self._open_url("https://github.com/Shadowsocks-NET/overtls"))
+        m_help.addAction("Shadowquic 官网", lambda: self._open_url("https://github.com/spongebob888/shadowquic"))
+        m_help.addAction("Mieru 官网", lambda: self._open_url("https://github.com/enfein/mieru"))
+        m_help.addSeparator()
+        m_help.addAction("关于 Orbit", lambda: self._ui_log(f"Orbit v{eng.APP_VERSION} · 内置核心: xray / sing-box / mihomo / hysteria"))
         m_help.addAction("打开日志文件夹", self._open_log_dir)
 
         mb.addAction("⟳  重启服务").triggered.connect(self._on_restart_core)
@@ -647,6 +769,8 @@ class MainWindow(QMainWindow):
              "延迟(ms)", "速度(MB/s)", "节点流量", "总流量"]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._on_table_context_menu)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
@@ -879,7 +1003,36 @@ class MainWindow(QMainWindow):
 
     def set_icon_state(self, state: str):
         if getattr(self, "icon_anim", None):
-            self.icon_anim.set_state(state)
+            try:
+                self.icon_anim.set_state(state)
+                return
+            except Exception:
+                pass
+        # 回退：无白底的纯色图标
+        try:
+            from PySide6.QtGui import QPainter, QColor, QBrush, QPen, QPixmap, QIcon
+            from PySide6.QtCore import Qt as _Qt
+            pm = QPixmap(64, 64)
+            pm.fill(_Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            color = {"connected": "#2563EB", "connecting": "#3B82F6", "disconnected": "#64748B", "warning": "#DC2626", "tun": "#7C3AED"}.get(state, "#64748B")
+            p.setBrush(QBrush(QColor(color)))
+            p.setPen(QPen(QColor(color).darker(110), 2))
+            p.drawEllipse(4, 4, 56, 56)
+            p.setPen(QPen(QColor("#FFFFFF"), 3))
+            # 简易星形
+            p.drawLine(32, 14, 32, 50)
+            p.drawLine(14, 32, 50, 32)
+            p.drawLine(20, 20, 44, 44)
+            p.drawLine(44, 20, 20, 44)
+            p.end()
+            icon = QIcon(pm)
+            if getattr(self, "tray", None):
+                self.tray.setIcon(icon)
+            self.setWindowIcon(icon)
+        except Exception:
+            pass
 
     def _on_tray_activated(self, reason):
         if reason == QSystemTrayIcon.Trigger:
@@ -994,6 +1147,37 @@ class MainWindow(QMainWindow):
         self.log.selectAll()
         self.log.copy()
         self._ui_log("日志已复制")
+
+    
+    def _open_url(self, url: str):
+        try:
+            import webbrowser
+            webbrowser.open(url)
+            self._ui_log(f"已打开: {url}")
+        except Exception as e:
+            self._ui_log(f"打开链接失败: {e}", "ERROR")
+
+    def _check_update(self):
+        """检查 GitHub Releases 是否有新版本（仅提示）。"""
+        self._ui_log("正在检查更新…")
+        try:
+            import urllib.request, json
+            req = urllib.request.Request(
+                "https://api.github.com/repos/Cuarentas/Orbit/releases/latest",
+                headers={"User-Agent": "Orbit-Client"},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            tag = (data.get("tag_name") or "").lstrip("vV")
+            cur = str(getattr(eng, "APP_VERSION", "") or "")
+            if tag and cur and tag != cur:
+                self._ui_log(f"发现新版本: v{tag}（当前 v{cur}）", "WARN")
+                self._open_url(data.get("html_url") or "https://github.com/Cuarentas/Orbit/releases")
+            else:
+                self._ui_log(f"已是最新或无法比较（当前 v{cur}，远端 {tag or '未知'}）")
+        except Exception as e:
+            self._ui_log(f"检查更新失败: {e}", "WARN")
+            self._open_url("https://github.com/Cuarentas/Orbit/releases")
 
     def _open_log_dir(self):
         d = eng.get_log_dir()
@@ -1743,18 +1927,153 @@ class MainWindow(QMainWindow):
         else:
             self._ui_log("当前未运行")
 
+    
+    
+    def _on_table_context_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        menu.setStyleSheet("QMenu{background:#fff;border:1px solid #E5E7EB;border-radius:8px;padding:4px;} QMenu::item{padding:6px 18px;border-radius:6px;} QMenu::item:selected{background:#EFF6FF;}")
+        act_active = menu.addAction("设为活动\tEnter")
+        act_edit = menu.addAction("编辑\tCtrl+D")
+        menu.addSeparator()
+        act_clone = menu.addAction("克隆所选")
+        act_del = menu.addAction("移除所选 (多选)\tBack")
+        act_dedup = menu.addAction("移除重复")
+        act_bad = menu.addAction("按测试结果移除无效")
+        menu.addSeparator()
+        act_tcp = menu.addAction("测试延迟 Tcping (多选)")
+        act_real = menu.addAction("测试真连接延迟 (多选)")
+        act_speed = menu.addAction("测试速度 (多选)")
+        act_sort = menu.addAction("按测试结果排序")
+        menu.addSeparator()
+        act_share = menu.addAction("分享 / 复制链接")
+        act_export = menu.addAction("导出所选")
+        act = menu.exec(self.table.viewport().mapToGlobal(pos))
+        node = self._selected_node()
+        if act == act_active and node:
+            self._confirm_select_node(node)
+            # 仅当已选「自动配置系统代理」时才真正启动（对标 v2rayN）
+            try:
+                if "自动配置" in self.cmb_sysproxy.currentText():
+                    self._on_start()
+            except Exception:
+                pass
+        elif act == act_edit and node:
+            self._open_node_edit_dialog(node)
+        elif act == act_clone and node:
+            import copy
+            n2 = copy.deepcopy(node)
+            n2["name"] = (n2.get("name") or "") + " (副本)"
+            self.nodes.append(n2)
+            self._refresh_table()
+        elif act == act_del:
+            rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
+            vis = self._visible_nodes()
+            to_del = {id(vis[r]) for r in rows if 0 <= r < len(vis)}
+            self.nodes = [n for n in self.nodes if id(n) not in to_del]
+            self._refresh_table()
+            self._ui_log(f"已移除 {len(to_del)} 个节点")
+        elif act == act_dedup:
+            seen = set(); kept = []
+            for n in self.nodes:
+                key = (str(n.get("protocol")), str(n.get("address")), str(n.get("port")), str(n.get("uuid") or n.get("password") or ""))
+                if key in seen:
+                    continue
+                seen.add(key); kept.append(n)
+            removed = len(self.nodes) - len(kept)
+            self.nodes = kept
+            self._refresh_table()
+            self._ui_log(f"移除重复 {removed} 个")
+        elif act == act_bad:
+            before = len(self.nodes)
+            self.nodes = [n for n in self.nodes if int(n.get("latency") or -1) > 0]
+            self._refresh_table()
+            self._ui_log(f"移除无效 {before - len(self.nodes)} 个")
+        elif act in (act_tcp, act_real):
+            self._speedtest_selected_or_group()
+        elif act == act_sort:
+            self.nodes.sort(key=lambda n: int(n["latency"]) if isinstance(n.get("latency"), int) and n["latency"] >= 0 else 10**9)
+            self._refresh_table()
+        elif act == act_share and node:
+            from PySide6.QtWidgets import QApplication
+            link = node.get("raw") or node.get("share") or node.get("link") or ""
+            if not link:
+                link = f"{node.get('protocol')}://{node.get('address')}:{node.get('port')}"
+            QApplication.clipboard().setText(str(link))
+            self._ui_log("已复制节点链接")
+        elif act == act_export:
+            self._ui_log("导出：请用配置项 → 导出")
+
     def _on_node_dblclick(self, *args):
-        """双击：选中节点；若系统代理已是「自动配置」则启动，否则仅选中并提示"""
+        """双击：打开节点编辑（对标 v2rayN）；启动请用系统代理下拉或回车。"""
         node = self._selected_node()
         if not node:
             return
         self.current_node = node
-        self.sb_node.setText(f"当前节点: {node.get('name') or node.get('address')}")
-        mode = self.cmb_sysproxy.currentText()
-        if "自动配置" in mode:
-            self._on_start()
-        else:
-            self._ui_log(f"已选中节点: {node.get('name')}（请在底部选择「自动配置系统代理」以连接）")
+        try:
+            self.sb_node.setText(f"当前节点: {node.get('name') or node.get('address')}")
+        except Exception:
+            pass
+        self._open_node_edit_dialog(node)
+
+    def _open_node_edit_dialog(self, node: dict):
+        """简易节点信息/编辑窗（对齐 v2rayN 字段）"""
+        from PySide6.QtWidgets import QDialog, QFormLayout, QDialogButtonBox, QTextEdit
+        dlg = QDialog(self)
+        dlg.setWindowTitle(str(node.get("protocol") or "节点").upper())
+        dlg.resize(520, 560)
+        dlg.setStyleSheet("QDialog{background:#F8FAFC;border-radius:12px;} QLineEdit,QComboBox,QTextEdit{border:1px solid #E5E7EB;border-radius:8px;padding:6px;background:#fff;}")
+        lay = QFormLayout(dlg)
+        fields = {}
+        def add(key, label, val=""):
+            ed = QLineEdit(str(val if val is not None else ""))
+            lay.addRow(label, ed)
+            fields[key] = ed
+            return ed
+        add("name", "别名 (remarks)", node.get("name") or node.get("remarks") or "")
+        add("address", "地址 (address)", node.get("address") or "")
+        add("port", "端口 (port)", node.get("port") or "")
+        add("uuid", "用户 ID (id)", node.get("uuid") or node.get("id") or "")
+        add("password", "密码/UUID", node.get("password") or "")
+        add("network", "传输协议 (network)", node.get("network") or "tcp")
+        add("path", "路径 (path)", node.get("path") or "")
+        add("host", "Host", node.get("host") or "")
+        add("tls", "TLS", node.get("tls") or "")
+        add("sni", "SNI", node.get("sni") or "")
+        add("fp", "Fingerprint", node.get("fp") or "")
+        add("flow", "Flow", node.get("flow") or "")
+        add("pbk", "Reality PublicKey", node.get("pbk") or "")
+        add("sid", "ShortId", node.get("sid") or "")
+        add("method", "加密/method", node.get("method") or node.get("scy") or "")
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        lay.addRow(btns)
+        def on_ok():
+            for k, ed in fields.items():
+                v = ed.text().strip()
+                if k == "port":
+                    try:
+                        node[k] = int(v) if v else node.get(k)
+                    except Exception:
+                        pass
+                else:
+                    if v or k in node:
+                        node[k] = v
+            if fields["name"].text().strip():
+                node["name"] = fields["name"].text().strip()
+            self._refresh_table()
+            self._ui_log(f"已更新节点: {node.get('name') or node.get('address')}")
+            dlg.accept()
+        btns.accepted.connect(on_ok)
+        btns.rejected.connect(dlg.reject)
+        # 生成 UUID 按钮
+        gen = QPushButton("生成 UUID")
+        def gen_uuid():
+            import uuid
+            fields["uuid"].setText(str(uuid.uuid4()))
+        gen.clicked.connect(gen_uuid)
+        lay.insertRow(4, "", gen)
+        dlg.exec()
+
 
     def _on_start(self):
         node = self._selected_node()
@@ -1796,6 +2115,34 @@ class MainWindow(QMainWindow):
         if getattr(self, "btn_start", None):
             try: self.btn_start.setEnabled(False)
             except Exception: pass
+        
+        # 自定义完整配置（Clash/mihomo 分流）
+        if node.get("is_profile") or (node.get("protocol") or "").lower() == "custom":
+            try:
+                self._ui_log(f"启动自定义配置: {node.get('name')} 核心={node.get('core')}")
+                proc, key, exe = eng.start_custom_profile(node, self.socks_port, self.http_port)
+                self.proxy_proc = proc
+                self.running = True
+                self.current_node = node
+                self.set_icon_state("connected")
+                try:
+                    self.lbl_status.setText("运行中")
+                    self.lbl_status.setStyleSheet("color:#16A34A;font-weight:bold;")
+                except Exception:
+                    pass
+                # 系统代理
+                try:
+                    if "自动配置" in self.cmb_sysproxy.currentText():
+                        eng.set_windows_proxy(True, self.socks_port, self.http_port)
+                except Exception:
+                    pass
+                self._ui_log(f"自定义配置已启动 ({key})")
+                self._apply_status()
+            except Exception as e:
+                self._ui_log(f"自定义配置启动失败: {e}", "ERROR")
+                self.running = False
+            return
+
         self._start_worker = StartWorker(node, self.socks_port, self.http_port)
         self._start_worker.log.connect(lambda t, lv: self._log(t, lv))
         self._start_worker.done.connect(self._on_start_done)
@@ -1948,6 +2295,21 @@ def main():
         pass
     app = QApplication(sys.argv)
     app.setApplicationName("Orbit")
+    app.setStyleSheet("""
+        QMainWindow, QDialog, QMessageBox { background: #F3F4F6; }
+        QToolBar { background: #F8FAFC; border: none; spacing: 6px; padding: 4px 8px; }
+        QToolButton { border-radius: 14px; padding: 4px 10px; }
+        QPushButton { border-radius: 10px; padding: 4px 12px; }
+        QLineEdit, QComboBox, QSpinBox { border-radius: 10px; padding: 4px 8px; border: 1px solid #E5E7EB; background: #fff; }
+        QTableWidget { border-radius: 10px; border: 1px solid #E5E7EB; background: #fff; gridline-color: #EEF2F7; }
+        QHeaderView::section { border: none; border-right: 1px solid #E5E7EB; border-bottom: 1px solid #E5E7EB; padding: 4px; background: #F8FAFC; }
+        QScrollArea { border: none; border-radius: 10px; }
+        QTextEdit { border-radius: 10px; border: 1px solid #E5E7EB; background: #0B1220; color: #E5E7EB; }
+        QMenu { border-radius: 10px; background: #fff; border: 1px solid #E5E7EB; padding: 4px; }
+        QMenu::item { border-radius: 6px; padding: 6px 16px; }
+        QMenu::item:selected { background: #EFF6FF; }
+        QStatusBar { background: #F8FAFC; }
+    """)
     app.setOrganizationName("Cuarentas")
     try:
         app.setQuitOnLastWindowClosed(False)  # 托盘常驻

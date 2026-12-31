@@ -15,7 +15,152 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.16"
+APP_VERSION = "0.1.17"
+
+
+def list_available_cores():
+    """扫描 core/ 下可执行文件，对标 v2rayN 常见核心名。"""
+    from pathlib import Path
+    names = [
+        ("xray", ["xray.exe", "xray-core.exe", "Xray.exe"]),
+        ("v2fly", ["v2ray.exe", "v2fly.exe"]),
+        ("v2fly_v5", ["v2ray-v5.exe", "v2fly_v5.exe"]),
+        ("sing-box", ["sing-box.exe", "singbox.exe"]),
+        ("mihomo", ["mihomo.exe", "clash-meta.exe", "Clash.Meta.exe", "clash.exe"]),
+        ("hysteria", ["hysteria.exe"]),
+        ("hysteria2", ["hysteria2.exe", "hy2.exe"]),
+        ("tuic", ["tuic-client.exe", "tuic.exe"]),
+        ("naiveproxy", ["naive.exe", "naiveproxy.exe"]),
+        ("juicity", ["juicity-client.exe", "juicity.exe"]),
+        ("brook", ["brook.exe"]),
+        ("overtls", ["overtls.exe"]),
+        ("mieru", ["mieru.exe"]),
+        ("shadowquic", ["shadowquic.exe"]),
+    ]
+    base = Path(__file__).resolve().parent
+    candidates = [base / "core", base, Path.cwd() / "core", Path.cwd()]
+    found, seen = [], set()
+    for key, files in names:
+        for d in candidates:
+            hit = None
+            for f in files:
+                p = d / f
+                if p.is_file():
+                    hit = str(p); break
+            if hit and key not in seen:
+                found.append((key, hit)); seen.add(key); break
+    return found
+
+
+def detect_core_file(name: str):
+    alias = {
+        "xray": "xray", "v2fly": "v2fly", "v2fly_v5": "v2fly_v5",
+        "sing_box": "sing-box", "sing-box": "sing-box",
+        "mihomo": "mihomo", "hysteria": "hysteria", "hysteria2": "hysteria2",
+        "tuic": "tuic", "naiveproxy": "naiveproxy", "juicity": "juicity",
+        "brook": "brook", "overtls": "overtls", "mieru": "mieru", "shadowquic": "shadowquic",
+    }
+    key = alias.get((name or "").lower().replace("-", "_"), (name or "").lower())
+    for k, p in list_available_cores():
+        if k == key or k.replace("-", "_") == key.replace("-", "_"):
+            return k, p
+    return key, None
+
+
+def is_full_clash_config(text: str) -> bool:
+    t = (text or "").lower()
+    has_proxies = "proxies:" in t or "proxy-providers:" in t
+    has_rules = "rules:" in t or "proxy-groups:" in t or "proxy-group:" in t
+    return has_proxies and has_rules
+
+
+def import_yaml_file(path: str, mode: str = "auto") -> dict:
+    """完整 Clash/mihomo YAML -> custom 配置项（整份跑核心分流）；否则拆节点。"""
+    from pathlib import Path
+    p = Path(path)
+    raw = p.read_text(encoding="utf-8", errors="ignore")
+    full = is_full_clash_config(raw)
+    nodes = []
+    try:
+        if "parse_clash_yaml" in globals():
+            nodes = parse_clash_yaml(raw)
+        elif "parse_nodes_from_text" in globals():
+            nodes = parse_nodes_from_text(raw)
+    except Exception:
+        nodes = []
+    gname = f"本地:{p.stem}"
+    for n in nodes:
+        n.setdefault("_group", gname)
+        n.setdefault("group", gname)
+    if mode == "profile" or (mode == "auto" and full):
+        profile = {
+            "protocol": "custom",
+            "name": p.stem,
+            "remarks": p.stem,
+            "address": str(p.resolve()),
+            "port": 0,
+            "core": "mihomo",
+            "config_path": str(p.resolve()),
+            "config_type": "clash",
+            "_group": gname,
+            "group": gname,
+            "is_profile": True,
+        }
+        return {"kind": "profile", "profile": profile, "nodes": nodes, "group": gname}
+    return {"kind": "nodes", "profile": None, "nodes": nodes, "group": gname}
+
+
+def start_custom_profile(profile: dict, socks_port: int = 10808, http_port: int = 10809):
+    import subprocess, sys
+    from pathlib import Path
+    cfg = profile.get("config_path") or profile.get("address") or ""
+    if not cfg or not Path(cfg).is_file():
+        raise FileNotFoundError(f"配置文件不存在: {cfg}")
+    core_name = profile.get("core") or "mihomo"
+    key, exe = detect_core_file(core_name)
+    if not exe:
+        for fb in ("mihomo", "sing-box", "xray"):
+            key, exe = detect_core_file(fb)
+            if exe:
+                break
+    if not exe:
+        raise FileNotFoundError("未找到 mihomo/sing-box/xray，请放入 core/ 目录")
+    if key == "mihomo":
+        cmd = [exe, "-f", str(cfg)]
+    elif key == "sing-box":
+        cmd = [exe, "run", "-c", str(cfg)]
+    else:
+        cmd = [exe, "run", "-config", str(cfg)]
+    creation = 0x08000000 if sys.platform == "win32" else 0
+    proc = subprocess.Popen(
+        cmd, cwd=str(Path(exe).parent),
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        creationflags=creation, text=True, encoding="utf-8", errors="replace",
+    )
+    return proc, key, exe
+
+
+def pick_core_for_node(node):
+    proto = (node.get("protocol") or "").lower()
+    cores = {k: p for k, p in list_available_cores()}
+    tls = str(node.get("tls") or node.get("security") or "").lower()
+    addr = str(node.get("address") or "")
+    is_public = bool(addr) and not (addr.startswith("10.") or addr.startswith("192.168.") or addr.startswith("127.") or addr.endswith(".local"))
+    if proto in ("hysteria", "hysteria2", "hy2", "hy"):
+        prefer = ["hysteria", "sing-box", "mihomo", "xray"]
+    elif proto in ("tuic", "anytls", "wireguard", "wg"):
+        prefer = ["sing-box", "mihomo", "xray"]
+    elif proto in ("vless", "vmess") and (not tls or tls in ("none", "-", "null")) and is_public:
+        prefer = ["sing-box", "mihomo", "xray"]
+    else:
+        prefer = ["xray", "sing-box", "mihomo"]
+    for k in prefer:
+        if k in cores:
+            return k, cores[k]
+    if cores:
+        k = next(iter(cores)); return k, cores[k]
+    return "xray", None
+
 APP_NAME = "Orbit"
 
 def get_base_dir() -> Path:
@@ -615,4 +760,175 @@ def parse_clash_yaml(text: str, group: str = "Clash"):
     except Exception:
         pass
     return nodes
+
+
+def build_singbox_config(node: dict, socks_port: int = 10808, http_port: int = 10809, allow_lan: bool = False) -> dict:
+    """sing-box 最小入站+出站，覆盖 vless/vmess/trojan/ss/hy2/tuic。"""
+    listen = "0.0.0.0" if allow_lan else "127.0.0.1"
+    proto = (node.get("protocol") or "").lower()
+    if proto in ("ss", "shadowsocks"):
+        proto = "shadowsocks"
+    if proto in ("hysteria2", "hy2", "hy"):
+        proto = "hysteria2"
+    if proto == "hysteria":
+        proto = "hysteria"
+    address = str(node.get("address") or "").strip()
+    try:
+        port = int(node.get("port") or 443)
+    except Exception:
+        port = 443
+    tag = "proxy"
+    outbound: dict = {"tag": tag, "type": proto}
+    if proto == "vless":
+        outbound.update({
+            "server": address, "server_port": port,
+            "uuid": str(node.get("uuid") or node.get("id") or ""),
+            "packet_encoding": "xudp",
+        })
+        if node.get("flow"):
+            outbound["flow"] = node.get("flow")
+        tls_raw = str(node.get("tls") or node.get("security") or "").lower()
+        if tls_raw in ("tls", "reality") or node.get("pbk"):
+            tls = {"enabled": True, "server_name": str(node.get("sni") or node.get("host") or address)}
+            if tls_raw == "reality" or node.get("pbk"):
+                tls["reality"] = {
+                    "enabled": True,
+                    "public_key": str(node.get("pbk") or ""),
+                    "short_id": str(node.get("sid") or ""),
+                }
+            outbound["tls"] = tls
+        net = str(node.get("network") or "tcp").lower()
+        if net == "ws":
+            outbound["transport"] = {"type": "ws", "path": str(node.get("path") or "/"), "headers": {"Host": str(node.get("host") or "")}}
+        elif net in ("grpc",):
+            outbound["transport"] = {"type": "grpc", "service_name": str(node.get("path") or node.get("serviceName") or "")}
+    elif proto == "vmess":
+        outbound.update({
+            "server": address, "server_port": port,
+            "uuid": str(node.get("uuid") or node.get("id") or ""),
+            "security": str(node.get("scy") or node.get("security") or "auto"),
+            "alter_id": int(node.get("alterId") or node.get("aid") or 0),
+        })
+        tls_raw = str(node.get("tls") or "").lower()
+        if tls_raw == "tls":
+            outbound["tls"] = {"enabled": True, "server_name": str(node.get("sni") or node.get("host") or address)}
+        net = str(node.get("network") or "tcp").lower()
+        if net == "ws":
+            outbound["transport"] = {"type": "ws", "path": str(node.get("path") or "/"), "headers": {"Host": str(node.get("host") or "")}}
+    elif proto == "trojan":
+        outbound.update({
+            "server": address, "server_port": port,
+            "password": str(node.get("password") or node.get("uuid") or ""),
+            "tls": {"enabled": True, "server_name": str(node.get("sni") or node.get("host") or address)},
+        })
+        net = str(node.get("network") or "tcp").lower()
+        if net == "ws":
+            outbound["transport"] = {"type": "ws", "path": str(node.get("path") or "/"), "headers": {"Host": str(node.get("host") or "")}}
+    elif proto == "shadowsocks":
+        outbound.update({
+            "server": address, "server_port": port,
+            "method": str(node.get("method") or "aes-128-gcm"),
+            "password": str(node.get("password") or ""),
+        })
+    elif proto == "hysteria2":
+        outbound.update({
+            "server": address, "server_port": port,
+            "password": str(node.get("password") or node.get("auth") or node.get("uuid") or ""),
+            "tls": {"enabled": True, "server_name": str(node.get("sni") or node.get("host") or address), "insecure": True},
+        })
+        if node.get("obfs"):
+            outbound["obfs"] = {"type": str(node.get("obfs")), "password": str(node.get("obfs_password") or "")}
+    elif proto == "tuic":
+        outbound.update({
+            "server": address, "server_port": port,
+            "uuid": str(node.get("uuid") or ""),
+            "password": str(node.get("password") or ""),
+            "tls": {"enabled": True, "server_name": str(node.get("sni") or address), "insecure": True},
+        })
+    else:
+        outbound = {"tag": tag, "type": "direct"}
+
+    return {
+        "log": {"level": "warn"},
+        "inbounds": [
+            {"type": "socks", "tag": "socks-in", "listen": listen, "listen_port": socks_port, "udp": True},
+            {"type": "http", "tag": "http-in", "listen": listen, "listen_port": http_port},
+        ],
+        "outbounds": [outbound, {"type": "direct", "tag": "direct"}, {"type": "block", "tag": "block"}],
+        "route": {
+            "rules": [
+                {"ip_is_private": True, "outbound": "direct"},
+                {"geoip": "cn", "outbound": "direct"},
+                {"geosite": "cn", "outbound": "direct"},
+            ],
+            "final": tag,
+        },
+    }
+
+
+def build_mihomo_config(node: dict, socks_port: int = 10808, http_port: int = 10809, allow_lan: bool = False) -> dict:
+    """mihomo/Clash Meta 最小配置。"""
+    proto = (node.get("protocol") or "").lower()
+    if proto in ("ss",):
+        proto = "ss"
+    if proto in ("hysteria2", "hy2"):
+        proto = "hysteria2"
+    address = str(node.get("address") or "")
+    try:
+        port = int(node.get("port") or 443)
+    except Exception:
+        port = 443
+    proxy = {"name": "proxy", "type": proto, "server": address, "port": port}
+    if proto == "ss":
+        proxy.update({"cipher": node.get("method") or "aes-128-gcm", "password": node.get("password") or ""})
+    elif proto == "vmess":
+        proxy.update({
+            "uuid": node.get("uuid") or node.get("id") or "",
+            "alterId": int(node.get("alterId") or 0),
+            "cipher": node.get("scy") or "auto",
+            "network": node.get("network") or "tcp",
+            "tls": str(node.get("tls") or "").lower() == "tls",
+            "servername": node.get("sni") or node.get("host") or "",
+            "ws-opts": {"path": node.get("path") or "/", "headers": {"Host": node.get("host") or ""}} if (node.get("network") or "") == "ws" else None,
+        })
+        proxy = {k: v for k, v in proxy.items() if v is not None}
+    elif proto == "vless":
+        proxy.update({
+            "uuid": node.get("uuid") or node.get("id") or "",
+            "network": node.get("network") or "tcp",
+            "tls": str(node.get("tls") or "").lower() in ("tls", "reality") or bool(node.get("pbk")),
+            "servername": node.get("sni") or node.get("host") or "",
+            "client-fingerprint": node.get("fp") or "chrome",
+            "flow": node.get("flow") or "",
+        })
+        if node.get("pbk"):
+            proxy["reality-opts"] = {"public-key": node.get("pbk"), "short-id": node.get("sid") or ""}
+        if (node.get("network") or "") == "ws":
+            proxy["ws-opts"] = {"path": node.get("path") or "/", "headers": {"Host": node.get("host") or ""}}
+    elif proto == "trojan":
+        proxy.update({
+            "password": node.get("password") or node.get("uuid") or "",
+            "sni": node.get("sni") or node.get("host") or address,
+            "network": node.get("network") or "tcp",
+        })
+    elif proto == "hysteria2":
+        proxy.update({
+            "password": node.get("password") or node.get("auth") or "",
+            "sni": node.get("sni") or address,
+            "skip-cert-verify": True,
+        })
+    else:
+        proxy = {"name": "proxy", "type": "ss", "server": address, "port": port, "cipher": "aes-128-gcm", "password": "x"}
+
+    return {
+        "mixed-port": socks_port,
+        "port": http_port,
+        "socks-port": socks_port,
+        "allow-lan": allow_lan,
+        "mode": "rule",
+        "log-level": "warning",
+        "proxies": [proxy],
+        "proxy-groups": [{"name": "PROXY", "type": "select", "proxies": ["proxy"]}],
+        "rules": ["GEOIP,CN,DIRECT", "MATCH,PROXY"],
+    }
 
