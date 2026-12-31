@@ -336,6 +336,15 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(80, self._apply_status)
 
     # ───────── 标题栏文案 ─────────
+
+    def keyPressEvent(self, event):
+        from PySide6.QtCore import Qt as _Qt
+        if event.key() in (_Qt.Key_Return, _Qt.Key_Enter):
+            if self.table.hasFocus() or self.table.selectedItems():
+                self._on_node_dblclick()
+                return
+        super().keyPressEvent(event)
+
     def showEvent(self, e):
         super().showEvent(e)
         try:
@@ -386,15 +395,19 @@ class MainWindow(QMainWindow):
     # ───────── 主布局 ─────────
     def _build_ui(self):
         self.setStyleSheet(
-            "QMainWindow{background:#F3F4F6;}"
-            "QPushButton{border-radius:8px;}"
-            "QLineEdit{border-radius:10px;}"
-            "QComboBox{border-radius:8px;padding:4px 8px;}"
-            "QTableWidget{border:1px solid #E5E7EB;border-radius:8px;background:white;gridline-color:#E5E7EB;}"
-            "QTextEdit{border-radius:8px;}"
-            "QFrame{border-radius:8px;}"
+            "QMainWindow{background:#F3F4F6;border-radius:12px;}"
+            "QPushButton{border-radius:10px;}"
+            "QLineEdit{border-radius:12px;}"
+            "QComboBox{border-radius:10px;padding:4px 8px;}"
+            "QComboBox QAbstractItemView{border-radius:8px;}"
+            "QTableWidget{border:1px solid #E5E7EB;border-radius:10px;background:white;gridline-color:#E5E7EB;}"
+            "QTextEdit{border-radius:10px;}"
+            "QFrame{border-radius:10px;}"
+            "QMenu{border-radius:10px;padding:4px;}"
+            "QMenu::item{border-radius:6px;padding:6px 18px;}"
             "QHeaderView::section{background:#F9FAFB;padding:6px 8px;border:none;"
             "border-right:1px solid #E5E7EB;border-bottom:1px solid #E5E7EB;font-weight:600;color:#4B5563;}"
+            "QStatusBar{border-radius:0px;}"
         )
 
         central = QWidget()
@@ -469,7 +482,7 @@ class MainWindow(QMainWindow):
         m_set.addAction("备份和还原", lambda: self._ui_log("备份还原后续接入"))
         m_set.addAction("打开存储所在的位置", self._open_app_dir)
 
-        m_help = mb.addMenu("帮助")
+        m_help = mb.addMenu("❓  帮助")
         m_help.addAction("关于 Orbit", lambda: self._ui_log(f"Orbit v{eng.APP_VERSION}"))
         m_help.addAction("打开日志文件夹", self._open_log_dir)
 
@@ -481,7 +494,23 @@ class MainWindow(QMainWindow):
             m_more.addAction(label, lambda: self._ui_log("外观选项后续接入"))
 
 
+    def _text_circle_btn(self, text: str, tip: str):
+        b = QPushButton(text)
+        b.setFixedSize(30, 30)
+        b.setToolTip(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setFlat(True)
+        b.setStyleSheet(
+            "QPushButton{border-radius:15px;background:#DBEAFE;border:none;"
+            "padding:0;margin:0;min-width:30px;max-width:30px;min-height:30px;max-height:30px;"
+            "color:#1F2937;font-size:14px;font-weight:600;}"
+            "QPushButton:hover{background:#BFDBFE;}"
+            "QPushButton:pressed{background:#93C5FD;}"
+        )
+        return b
+
     def _circle_btn(self, kind: str, tip: str):
+
         b = QPushButton()
         b.setFixedSize(30, 30)
         b.setIcon(_make_tool_icon(kind, 15, "#1F2937"))
@@ -511,7 +540,7 @@ class MainWindow(QMainWindow):
         self._grp_outer.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(self._grp_outer, 1)
 
-        self.btn_edit_grp = self._circle_btn("pencil", "编辑订阅分组")
+        self.btn_edit_grp = self._text_circle_btn("✎", "编辑订阅分组")
         self.btn_add_grp = self._circle_btn("plus", "添加订阅分组")
         self.btn_edit_grp.clicked.connect(self._on_group_settings)
         self.btn_add_grp.clicked.connect(self._on_add_grp_menu)
@@ -617,6 +646,8 @@ class MainWindow(QMainWindow):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
+        self.table.setFocusPolicy(Qt.StrongFocus)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(26)
         self.table.horizontalHeader().setMinimumHeight(32)
@@ -1108,6 +1139,16 @@ class MainWindow(QMainWindow):
                 if isinstance(lat, int) and lat >= 0:
                     if best is None or lat < best.get("latency", 10**9):
                         best = n
+            # 测速后按延迟从小到大排列（超时垫底）
+            def _lat_key(n):
+                lat = n.get("latency")
+                if isinstance(lat, int) and lat >= 0:
+                    return lat
+                return 10**9
+            try:
+                self.nodes.sort(key=_lat_key)
+            except Exception:
+                pass
             if best is not None and select_best:
                 self._ui_log(f"最低延迟: {best.get('name')} ({best.get('latency')}ms)")
                 g = str(best.get("_group") or best.get("group") or "")
@@ -1117,7 +1158,8 @@ class MainWindow(QMainWindow):
                 self.current_node = best
                 self._refresh_table()
                 from PySide6.QtCore import QTimer
-                QTimer.singleShot(50, lambda: self._select_node_in_table(best))
+                QTimer.singleShot(80, lambda b=best: self._select_node_in_table(b))
+                self.sb_node.setText(f"当前节点: {best.get('name') or best.get('address')}")
                 if hasattr(self, "sb_node"):
                     self.sb_node.setText(f"当前节点: {best.get('name') or best.get('address')}")
             else:
@@ -1662,10 +1704,22 @@ class MainWindow(QMainWindow):
             self._ui_log(f"已选中节点: {node.get('name')}（请在底部选择「自动配置系统代理」以连接）")
 
     def _on_start(self):
-        if self.running:
-            self._ui_log("已在运行中")
-            return
         node = self._selected_node()
+        if self.running:
+            # 换节点：只停核心再拉起，不恢复 10808
+            try:
+                if getattr(self, "proxy_proc", None) and self.proxy_proc.poll() is None:
+                    self.proxy_proc.terminate()
+                    try:
+                        self.proxy_proc.wait(timeout=1.5)
+                    except Exception:
+                        try: self.proxy_proc.kill()
+                        except Exception: pass
+            except Exception:
+                pass
+            self.proxy_proc = None
+            self.running = False
+            # 不调用 set_windows_proxy(False)，保持系统代理
         if not node:
             self._ui_log("请先选择节点", "WARN")
             return
@@ -1734,85 +1788,52 @@ class MainWindow(QMainWindow):
                 try:
                     self.proxy_proc.wait(timeout=2)
                 except Exception:
-                    self.proxy_proc.kill()
+                    try:
+                        self.proxy_proc.kill()
+                    except Exception:
+                        pass
         except Exception as e:
             self._ui_log(f"停止进程异常: {e}", "WARN")
         self.proxy_proc = None
         self.running = False
         try:
-            if hasattr(eng, "set_windows_proxy"):
-                eng.set_windows_proxy(False, self.socks_port, self.http_port)
+            eng.set_windows_proxy(False, self.socks_port, self.http_port)
         except Exception as e:
             self._ui_log(f"还原系统代理异常: {e}", "WARN")
-        self.lbl_status.setText("未运行")
-        self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
-        self.set_icon_state("disconnected")
-        self.cmb_sysproxy.blockSignals(True)
-        for i in range(self.cmb_sysproxy.count()):
-            if "清除" in self.cmb_sysproxy.itemText(i):
-                self.cmb_sysproxy.setCurrentIndex(i)
-                break
-        self.cmb_sysproxy.blockSignals(False)
-        self._apply_status()
-        self._ui_log("代理已停止")
-
-
-def main():
-    QApplication.setHighDpiScaleFactorRoundingPolicy(
-        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
-    )
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
-    app = QApplication(sys.argv)
-    if not _ensure_single_instance():
-        sys.exit(0)
-    app.setApplicationName("Orbit")
-    app.setStyle("Fusion")
-    w = MainWindow()
-    w.show()
-    sys.exit(app.exec())
-
-
-
-def _ensure_single_instance(app_key: str = "OrbitProxySingleInstance") -> bool:
-    """仅允许一个实例；已有实例则激活并退出新进程。"""
-    from PySide6.QtNetwork import QLocalServer, QLocalSocket
-    sock = QLocalSocket()
-    sock.connectToServer(app_key)
-    if sock.waitForConnected(200):
+        # 规则：仅停止后恢复 10808/10809；运行中换节点不回切
         try:
-            sock.write(b"ACTIVATE")
-            sock.flush()
-            sock.waitForBytesWritten(200)
+            self.socks_port, self.http_port = 10808, 10809
+            self.lan_port = 10808
+            if hasattr(self, "sp_socks"):
+                self.sp_socks.blockSignals(True)
+                self.sp_socks.setValue(10808)
+                self.sp_socks.blockSignals(False)
+            if hasattr(self, "sp_http"):
+                self.sp_http.blockSignals(True)
+                self.sp_http.setValue(10809)
+                self.sp_http.blockSignals(False)
+            # 刷新底部端口显示
+            if hasattr(self, "lbl_local_port"):
+                self.lbl_local_port.setText(f"本  地:[mixed:10808]")
+            if hasattr(self, "lbl_lan_port"):
+                self.lbl_lan_port.setText("局域网:[mixed:10808]")
         except Exception:
             pass
-        sock.disconnectFromServer()
-        return False
-    # 清理残留
-    QLocalServer.removeServer(app_key)
-    server = QLocalServer()
-    if not server.listen(app_key):
-        QLocalServer.removeServer(app_key)
-        server.listen(app_key)
-    # 挂到 app 上防止被 GC
-    app = QApplication.instance()
-    if app is not None:
-        app._orbit_single_server = server
-        def _on_new():
-            s = server.nextPendingConnection()
-            if s:
-                s.close()
-                for w in QApplication.topLevelWidgets():
-                    if isinstance(w, QMainWindow):
-                        w.showNormal()
-                        w.raise_()
-                        w.activateWindow()
-                        break
-        server.newConnection.connect(_on_new)
-    return True
+        try:
+            self.lbl_status.setText("未运行")
+            self.lbl_status.setStyleSheet("color:#DC2626;font-weight:bold;")
+        except Exception:
+            pass
+        self.set_icon_state("disconnected")
+        try:
+            self.cmb_sysproxy.blockSignals(True)
+            for i in range(self.cmb_sysproxy.count()):
+                if "清除" in self.cmb_sysproxy.itemText(i):
+                    self.cmb_sysproxy.setCurrentIndex(i)
+                    break
+            self.cmb_sysproxy.blockSignals(False)
+        except Exception:
+            pass
+        self._ui_log("代理已停止，端口恢复 10808/10809，系统代理已清除")
+        self._apply_status()
 
-
-
-if __name__ == "__main__":
-    # 单实例
-
-    main()
