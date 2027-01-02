@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.37"
+APP_VERSION = "0.1.39"
 
 
 def list_available_cores():
@@ -220,30 +220,44 @@ def is_admin() -> bool:
         return False
 
 
-def ensure_admin():
-    """非管理员时重新以管理员启动。"""
+def ensure_admin(extra_args=None):
+    """非管理员时重新以管理员启动。成功启动后当前进程退出。
+    extra_args: 传给新进程的附加参数列表，如 ['--resume-tun']
+    """
     import sys, os
     if sys.platform != "win32" or is_admin():
         return False
     try:
         import ctypes
+        args = list(extra_args or [])
         if getattr(sys, "frozen", False):
             exe = sys.executable
-            params = " ".join(f'"{a}"' for a in sys.argv[1:]) if len(sys.argv) > 1 else ""
+            # 保留原 argv 中非 elevation 参数
+            base = [a for a in sys.argv[1:] if a not in ("--resume-tun",)]
+            all_args = base + args
+            params = " ".join(f'"{a}"' for a in all_args) if all_args else ""
         else:
             exe = sys.executable
             script = os.path.abspath(sys.argv[0])
-            rest = " ".join(f'"{a}"' for a in sys.argv[1:])
-            params = f'"{script}"' + (f" {rest}" if rest else "")
+            base = [a for a in sys.argv[1:] if a not in ("--resume-tun",)]
+            all_args = [script] + base + args
+            params = " ".join(f'"{a}"' for a in all_args)
+        # 写标记，方便新进程恢复 TUN
+        try:
+            flag = Path(DATA_DIR) / "pending_tun.flag"
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            flag.write_text("1", encoding="utf-8")
+        except Exception:
+            pass
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params or None, None, 1)
         if int(ret) > 32:
             try:
                 os._exit(0)
             except Exception:
                 sys.exit(0)
+        return False
     except Exception:
-        pass
-    return False
+        return False
 
 
 def get_base_dir() -> Path:

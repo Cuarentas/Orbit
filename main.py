@@ -855,6 +855,16 @@ class MainWindow(QMainWindow):
             ["#", "类型", "别名", "地址", "端口", "传输协议", "TLS", "订阅分组",
              "延迟(ms)", "速度(MB/s)", "今日上传", "今日下载", "总上传", "总下载"]
         )
+        
+        # 保证总上传/总下载列可见
+        try:
+            hdr = self.table.horizontalHeader()
+            hdr.setStretchLastSection(True)
+            widths = [40, 70, 160, 140, 55, 70, 55, 90, 70, 80, 80, 80, 80, 80]
+            for ci, w in enumerate(widths):
+                self.table.setColumnWidth(ci, w)
+        except Exception:
+            pass
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._on_table_context_menu)
@@ -898,28 +908,51 @@ class MainWindow(QMainWindow):
         _lp.setSpacing(2)
         _bar = QHBoxLayout()
         _bar.setContentsMargins(8, 4, 8, 2)
-        _bar.setSpacing(8)
+        _bar.setSpacing(6)
         self.ed_log_filter = QLineEdit()
-        self.ed_log_filter.setPlaceholderText("过滤器（支持关键词）")
+        self.ed_log_filter.setPlaceholderText("过滤器（支持正则）")
         self.ed_log_filter.setClearButtonEnabled(True)
         self.ed_log_filter.setFixedHeight(28)
-        self.ed_log_filter.setStyleSheet("QLineEdit{border:1px solid #E5E7EB;border-radius:8px;padding:2px 10px;background:#fff;}")
+        self.ed_log_filter.setFixedWidth(220)  # 与上方过滤器同量级，不对整行拉伸
+        self.ed_log_filter.setStyleSheet(
+            "QLineEdit{border:1px solid #E5E7EB;border-radius:8px;padding:2px 10px;background:#fff;}"
+        )
         self.ed_log_filter.textChanged.connect(lambda *_: self._apply_log_filter())
-        btn_log_copy = QToolButton(); btn_log_copy.setText("复制"); btn_log_copy.setToolTip("复制日志")
-        btn_log_copy.setStyleSheet("QToolButton{border:1px solid #E5E7EB;border-radius:8px;padding:4px 10px;background:#fff;}")
+        # 对标 v2rayN：复制/清空用小图标
+        btn_log_copy = QToolButton()
+        btn_log_copy.setText("📋")
+        btn_log_copy.setToolTip("复制日志")
+        btn_log_copy.setFixedSize(28, 28)
+        btn_log_copy.setStyleSheet(
+            "QToolButton{border:none;border-radius:6px;background:transparent;font-size:14px;}"
+            "QToolButton:hover{background:#F3F4F6;}"
+        )
         btn_log_copy.clicked.connect(self._copy_log)
-        btn_log_clear = QToolButton(); btn_log_clear.setText("清空"); btn_log_clear.setToolTip("清空日志")
-        btn_log_clear.setStyleSheet("QToolButton{border:1px solid #E5E7EB;border-radius:8px;padding:4px 10px;background:#fff;}")
+        btn_log_clear = QToolButton()
+        btn_log_clear.setText("🗑")
+        btn_log_clear.setToolTip("清空日志")
+        btn_log_clear.setFixedSize(28, 28)
+        btn_log_clear.setStyleSheet(
+            "QToolButton{border:none;border-radius:6px;background:transparent;font-size:14px;}"
+            "QToolButton:hover{background:#F3F4F6;}"
+        )
         btn_log_clear.clicked.connect(self._clear_log)
-        lab_as = QLabel("自动滚动")
+        lab_ar = QLabel("自动刷新")
+        lab_ar.setStyleSheet("color:#6B7280;font-size:12px;")
+        self.chk_log_autorefresh = ToggleSwitch()
+        self.chk_log_autorefresh.setChecked(False)
+        lab_as = QLabel("自动滚动到末尾")
         lab_as.setStyleSheet("color:#6B7280;font-size:12px;")
         self.chk_log_autoscroll = ToggleSwitch()
         self.chk_log_autoscroll.setChecked(True)
-        _bar.addWidget(self.ed_log_filter, 1)
-        _bar.addWidget(btn_log_copy)
-        _bar.addWidget(btn_log_clear)
-        _bar.addWidget(lab_as)
-        _bar.addWidget(self.chk_log_autoscroll)
+        _bar.addWidget(self.ed_log_filter, 0)
+        _bar.addWidget(btn_log_copy, 0)
+        _bar.addWidget(btn_log_clear, 0)
+        _bar.addStretch(1)
+        _bar.addWidget(lab_ar, 0)
+        _bar.addWidget(self.chk_log_autorefresh, 0)
+        _bar.addWidget(lab_as, 0)
+        _bar.addWidget(self.chk_log_autoscroll, 0)
         _lp.addLayout(_bar)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
@@ -2737,25 +2770,17 @@ class MainWindow(QMainWindow):
                 try:
                     if not eng.is_admin():
                         self._ui_log("TUN 需要管理员权限，正在提权重启…", "WARN")
-                        eng.ensure_admin()
+                        try:
+                            # 先关掉本实例代理，避免双开冲突
+                            self._on_stop()
+                        except Exception:
+                            pass
+                        eng.ensure_admin(extra_args=["--resume-tun"])
                         return
                 except Exception as e:
                     self._ui_log(f"提权检查失败: {e}", "WARN")
-                self._ui_log("正在开启 TUN…")
-
-                try:
-                    eng.set_windows_proxy(False, self.socks_port, self.http_port)
-                except Exception:
-                    pass
-                try:
-                    eng.kill_all_cores()
-                except Exception:
-                    pass
-                import time as _t
-                _t.sleep(0.5)
-                self.running = False
-                self.proxy_proc = None
-                self._on_start()
+                # 已是管理员：异步开启，避免 UI 卡死
+                QTimer.singleShot(50, self._tun_start_safe)
             else:
                 self._ui_log("正在关闭 TUN 并清理…")
                 try:
@@ -2828,6 +2853,67 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
             _t.sleep(0.12)
+
+    def _maybe_resume_tun(self):
+        """提权重启后自动恢复 TUN。"""
+        try:
+            import sys
+            flag = Path(eng.DATA_DIR) / "pending_tun.flag" if hasattr(eng, "DATA_DIR") else Path("data") / "pending_tun.flag"
+            need = ("--resume-tun" in sys.argv) or flag.exists()
+            if flag.exists():
+                try:
+                    flag.unlink()
+                except Exception:
+                    pass
+            if not need:
+                return
+            if not eng.is_admin():
+                return
+            self._ui_log("管理员模式已就绪，自动恢复 TUN…")
+            try:
+                self.chk_tun.blockSignals(True)
+                self.chk_tun.setChecked(True)
+                self.chk_tun.blockSignals(False)
+            except Exception:
+                pass
+            # 延迟启动，避免卡死在初始化线程
+            QTimer.singleShot(800, lambda: self._tun_start_safe())
+        except Exception as e:
+            self._ui_log(f"恢复 TUN 失败: {e}", "WARN")
+
+    def _tun_start_safe(self):
+        try:
+            if not self.current_node and not getattr(self, "_preselect_node", None):
+                self._ui_log("请先回车正式选定节点再开 TUN", "WARN")
+                try:
+                    self.chk_tun.blockSignals(True)
+                    self.chk_tun.setChecked(False)
+                    self.chk_tun.blockSignals(False)
+                except Exception:
+                    pass
+                return
+            self._ui_log("正在开启 TUN…")
+            try:
+                eng.set_windows_proxy(False, self.socks_port, self.http_port)
+            except Exception:
+                pass
+            try:
+                eng.kill_all_cores()
+            except Exception:
+                pass
+            import time as _t
+            _t.sleep(0.2)
+            self.running = False
+            self.proxy_proc = None
+            self._on_start()
+        except Exception as e:
+            self._ui_log(f"TUN 启动失败: {e}", "ERROR")
+            try:
+                self.chk_tun.blockSignals(True)
+                self.chk_tun.setChecked(False)
+                self.chk_tun.blockSignals(False)
+            except Exception:
+                pass
 
     def _on_start(self):
         node = self.current_node or getattr(self, "_preselect_node", None) or self._selected_node()
@@ -3232,6 +3318,10 @@ def main():
         atexit.register(lambda: eng.set_windows_proxy(False, 10808, 10809))
         win = MainWindow()
         win.show()
+        try:
+            QTimer.singleShot(600, win._maybe_resume_tun)
+        except Exception:
+            pass
         try:
             win._enable_elevated_drag_drop()
         except Exception:
