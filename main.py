@@ -1242,7 +1242,7 @@ class MainWindow(QMainWindow):
 
 
     def set_icon_state(self, state: str):
-        """五角星状态图标：始终从 icons/logo-*.png 加载，透明底。"""
+        """状态图标：优先 assets.orb 内存解密，不落盘明文。"""
         self._icon_state = state or "disconnected"
         mapping = {
             "disconnected": "logo-main.png",
@@ -1256,46 +1256,34 @@ class MainWindow(QMainWindow):
         name = mapping.get(self._icon_state, "logo-main.png")
         bases = []
         try:
-            bases.append(Path(__file__).resolve().parent / "icons")
+            bases.append(Path(__file__).resolve().parent)
         except Exception:
             pass
         try:
-            bases.append(Path(sys.executable).resolve().parent / "icons")
+            if getattr(sys, "frozen", False):
+                bases.insert(0, Path(sys.executable).resolve().parent)
+                bases.insert(0, Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent)))
         except Exception:
             pass
-        if getattr(sys, "_MEIPASS", None):
-            bases.append(Path(sys._MEIPASS) / "icons")
-        bases.append(Path.cwd() / "icons")
-        path = None
+        try:
+            ic = eng.icon_from_name(name, bases)
+            if ic and not ic.isNull():
+                self.setWindowIcon(ic)
+                if getattr(self, "tray", None):
+                    self.tray.setIcon(ic)
+                return
+        except Exception:
+            pass
+        # 开发回退：icons/ 明文
         for b in bases:
-            p = b / name
-            if p.is_file():
-                path = p
-                break
-            p2 = b / "logo-main.png"
-            if p2.is_file():
-                path = p2
-        try:
-            from PySide6.QtGui import QIcon, QPixmap
-            if path:
-                pm = QPixmap(str(path))
-                if not pm.isNull():
-                    ic = QIcon(pm)
-                    if getattr(self, "tray", None):
-                        self.tray.setIcon(ic)
-                    self.setWindowIcon(ic)
-                    return
-            # fallback ico
-            for b in bases:
-                ico = b / "orbit.ico"
-                if ico.is_file():
-                    ic = QIcon(str(ico))
-                    if getattr(self, "tray", None):
-                        self.tray.setIcon(ic)
-                    self.setWindowIcon(ic)
-                    return
-        except Exception:
-            pass
+            p = Path(b) / "icons" / name
+            if p.exists():
+                from PySide6.QtGui import QIcon
+                ic = QIcon(str(p))
+                self.setWindowIcon(ic)
+                if getattr(self, "tray", None):
+                    self.tray.setIcon(ic)
+                return
 
 
     def _on_tray_activated(self, reason):
@@ -1509,34 +1497,20 @@ class MainWindow(QMainWindow):
         self._core_log_pos = 0
 
     def _on_log_timer(self):
+        """自动刷新：轻量重绘/滚动，不每秒读核心日志文件。"""
         try:
             if not getattr(self, "chk_log_autorefresh", None) or not self.chk_log_autorefresh.isChecked():
                 return
-            # tail logs/core.log 或 app log
-            base = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
-            log_path = base / "logs" / "core.log"
-            if not log_path.exists():
-                log_path = base / "logs" / "app.log"
-            if not log_path.exists():
-                return
-            size = log_path.stat().st_size
-            pos = int(getattr(self, "_core_log_pos", 0) or 0)
-            if size < pos:
-                pos = 0
-            if size == pos:
-                return
-            with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
-                f.seek(pos)
-                chunk = f.read()
-                self._core_log_pos = f.tell()
-            for line in chunk.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                # 不重复刷 UI 已有的短提示
-                self._ui_log(line[:300], "INFO")
+            try:
+                if (self.ed_log_filter.text() or "").strip():
+                    self._apply_log_filter()
+            except Exception:
+                pass
+            if getattr(self, "chk_log_autoscroll", None) is None or self.chk_log_autoscroll.isChecked():
+                self._log_scroll_end()
         except Exception:
             pass
+
 
     def _ui_log(self, msg: str, level: str = "INFO"):
         from datetime import datetime
@@ -2141,23 +2115,34 @@ class MainWindow(QMainWindow):
                 if col == 7:
                     item.setToolTip(g or "")
                 if col == 8:
-                    if isinstance(lat, int) and lat >= 0:
-                        item.setData(Qt.UserRole + 1, lat)
-                        if lat < 500:
-                            item.setForeground(QColor("#16A34A"))  # <500ms 绿色
-                        elif lat < 1000:
-                            item.setForeground(QColor("#D97706"))
-                        else:
-                            item.setForeground(QColor("#DC2626"))
+                    try:
+                        lat_n = int(lat) if lat is not None and str(lat).lstrip("-").isdigit() else lat
+                    except Exception:
+                        lat_n = lat
+                    if isinstance(lat_n, int) and lat_n >= 0:
+                        item.setData(Qt.UserRole + 1, lat_n)
                     else:
                         item.setData(Qt.UserRole + 1, 10**9)
-                        if lat == -1:
-                            item.setForeground(QColor("#DC2626"))
                 if is_active and bg is not None:
                     item.setBackground(bg)
                     item.setForeground(fg if col != 2 else (name_color or fg))
                     if col == 2:
                         f = item.font(); f.setBold(True); item.setFont(f)
+                # 延迟色最后画，避免被活动行前景覆盖：<500绿 500-999橙 >=1000红 超时红
+                if col == 8:
+                    try:
+                        lat_n = int(lat) if lat is not None and str(lat).lstrip("-").isdigit() else lat
+                    except Exception:
+                        lat_n = lat
+                    if isinstance(lat_n, int) and lat_n >= 0:
+                        if lat_n < 500:
+                            item.setForeground(QColor("#16A34A"))
+                        elif lat_n < 1000:
+                            item.setForeground(QColor("#EA580C"))
+                        else:
+                            item.setForeground(QColor("#DC2626"))
+                    elif lat_n == -1 or str(lat_s) == "超时":
+                        item.setForeground(QColor("#DC2626"))
                 self.table.setItem(row, col, item)
         self.table.blockSignals(False)
         try:
@@ -3065,6 +3050,10 @@ class MainWindow(QMainWindow):
                 pass
 
     def _on_start(self):
+        try:
+            eng.begin_log_session()
+        except Exception:
+            pass
         node = self.current_node or getattr(self, "_preselect_node", None) or self._selected_node()
         if self.running:
             # 热切（对标 Mobility）：只停核心，不清除系统代理，不回切 10808
@@ -3267,6 +3256,10 @@ class MainWindow(QMainWindow):
             self._ui_log("请打开 logs/ 查看 core-*.log", "ERROR")
 
     def _on_stop(self):
+        try:
+            eng.end_log_session()
+        except Exception:
+            pass
         try:
             if getattr(self, "proxy_proc", None) and self.proxy_proc.poll() is None:
                 self.proxy_proc.terminate()

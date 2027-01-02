@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.43"
+APP_VERSION = "0.1.44"
 
 
 def list_available_cores():
@@ -281,8 +281,52 @@ def get_log_dir() -> Path:
     d.mkdir(parents=True, exist_ok=True)
     return d
 
+
+_log_session_id = 0
+
+def begin_log_session():
+    """启动代理：清空本周期日志，避免无限堆积。"""
+    global _log_session_id
+    try:
+        from datetime import datetime
+        d = get_core_dir().parent / "logs"
+        d.mkdir(parents=True, exist_ok=True)
+        _log_session_id += 1
+        head = f"==== session {_log_session_id} {datetime.now().isoformat(timespec='seconds')} start ====\n"
+        for name in ("orbit.log", "core.log", "app.log"):
+            try:
+                (d / name).write_text(head, encoding="utf-8")
+            except Exception:
+                pass
+        err = d / "orbit-error.log"
+        try:
+            if err.exists() and err.stat().st_size > 512_000:
+                err.write_text("", encoding="utf-8")
+            with open(err, "a", encoding="utf-8") as f:
+                f.write("\n" + head)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def end_log_session():
+    try:
+        from datetime import datetime
+        d = get_core_dir().parent / "logs"
+        line = f"==== session end {datetime.now().isoformat(timespec='seconds')} ====\n"
+        for name in ("orbit.log", "core.log"):
+            try:
+                with open(d / name, "a", encoding="utf-8") as f:
+                    f.write(line)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def write_log(msg: str, level: str = "INFO"):
-    """仅写入：logs/orbit.log（运行）与 logs/orbit-error.log（ERROR/WARN）。"""
+    """当前周期 orbit.log；ERROR/WARN 进 orbit-error.log（限制体积）。"""
     try:
         from datetime import datetime
         d = get_core_dir().parent / "logs"
@@ -291,8 +335,15 @@ def write_log(msg: str, level: str = "INFO"):
         with open(d / "orbit.log", "a", encoding="utf-8") as f:
             f.write(line)
         if level in ("ERROR", "WARN", "WARNING", "FATAL"):
-            with open(d / "orbit-error.log", "a", encoding="utf-8") as f:
+            err = d / "orbit-error.log"
+            with open(err, "a", encoding="utf-8") as f:
                 f.write(line)
+            try:
+                if err.stat().st_size > 512_000:
+                    data = err.read_text(encoding="utf-8", errors="ignore")[-300000:]
+                    err.write_text(data, encoding="utf-8")
+            except Exception:
+                pass
     except Exception:
         pass
 
@@ -1388,3 +1439,65 @@ def get_core_version(exe_path: str) -> str:
     except Exception:
         pass
     return ""
+
+
+_ICON_KEY = b"OrbitIconGuard.v1"
+
+def _xor_bytes(data: bytes, key: bytes = _ICON_KEY) -> bytes:
+    if not data:
+        return data
+    k = key * (len(data) // len(key) + 1)
+    return bytes(a ^ b for a, b in zip(data, k))
+
+
+def pack_icons_dir(src_dir, out_file) -> bool:
+    """构建时打包 icons -> assets.orb（异或混淆，防直接复制 png）。"""
+    import struct
+    src, out = Path(src_dir), Path(out_file)
+    if not src.is_dir():
+        return False
+    parts = []
+    for p in sorted(src.glob("*")):
+        if p.suffix.lower() not in (".png", ".ico", ".svg"):
+            continue
+        raw = p.read_bytes()
+        name = p.name.encode("utf-8")
+        parts.append(struct.pack(">I", len(name)) + name + struct.pack(">I", len(raw)) + raw)
+    out.write_bytes(_xor_bytes(b"ORB1" + b"".join(parts)))
+    return True
+
+
+def load_icon_bytes(name: str, search_dirs=None) -> bytes:
+    import struct
+    for b in list(search_dirs or []):
+        orb = Path(b) / "assets.orb"
+        if orb.exists():
+            try:
+                data = _xor_bytes(orb.read_bytes())
+                if data.startswith(b"ORB1"):
+                    data = data[4:]
+                off = 0
+                while off + 8 <= len(data):
+                    nlen = struct.unpack(">I", data[off:off+4])[0]; off += 4
+                    nm = data[off:off+nlen].decode("utf-8", errors="ignore"); off += nlen
+                    blen = struct.unpack(">I", data[off:off+4])[0]; off += 4
+                    raw = data[off:off+blen]; off += blen
+                    if nm == name or nm.endswith("/" + name):
+                        return raw
+            except Exception:
+                pass
+        for sub in (Path(b) / "icons" / name, Path(b) / name):
+            if sub.exists():
+                return sub.read_bytes()
+    return b""
+
+
+def icon_from_name(name: str, search_dirs=None):
+    from PySide6.QtGui import QIcon, QPixmap
+    raw = load_icon_bytes(name, search_dirs)
+    if not raw:
+        return QIcon()
+    pm = QPixmap()
+    if not pm.loadFromData(raw):
+        return QIcon()
+    return QIcon(pm)
