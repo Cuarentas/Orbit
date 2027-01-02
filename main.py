@@ -363,7 +363,7 @@ class ToggleSwitch(QCheckBox):
         super().__init__(parent)
         self.setText("")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(46, 24)
+        self.setFixedSize(52, 26)
 
     def paintEvent(self, event):
         from PySide6.QtGui import QPainter, QColor, QBrush, QPen
@@ -513,6 +513,14 @@ class MainWindow(QMainWindow):
             self._apply_status()
         except Exception:
             pass
+        # 若下拉已是「自动配置系统代理」：立即启动/热切（对标 v2rayN）
+        try:
+            text = self.cmb_sysproxy.currentText() if hasattr(self, "cmb_sysproxy") else ""
+            if "自动配置" in (text or "") or (text or "").strip() == "系统代理":
+                self._ui_log("系统代理已是自动配置，正在启动/热切…")
+                self._on_start()
+        except Exception as e:
+            self._ui_log(f"自动启动失败: {e}", "WARN")
 
 
     def showEvent(self, e):
@@ -844,7 +852,7 @@ class MainWindow(QMainWindow):
         self.table = QTableWidget(0, 12)
         self.table.setHorizontalHeaderLabels(
             ["#", "类型", "别名", "地址", "端口", "传输协议", "TLS", "订阅分组",
-             "延迟(ms)", "速度(MB/s)", "节点流量", "总流量"]
+             "延迟(ms)", "速度(MB/s)", "今日上传", "今日下载", "总上传", "总下载"]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -933,6 +941,7 @@ class MainWindow(QMainWindow):
         tun_name.setStyleSheet("color:#374151;font-size:12px;")
         tun_l.addWidget(tun_name)
         tun_l.addWidget(self.chk_tun)
+        tun_wrap.setMinimumWidth(100)
         grid.addWidget(tun_wrap)
 
         sp = QVBoxLayout(); sp.setSpacing(1)
@@ -1251,34 +1260,82 @@ class MainWindow(QMainWindow):
 
 
     def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
+        md = event.mimeData()
+        if md.hasUrls() or md.hasText():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        md = event.mimeData()
+        if md.hasUrls() or md.hasText():
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event):
+        from pathlib import Path as _P
+        md = event.mimeData()
         paths = []
-        for url in event.mimeData().urls():
-            p = url.toLocalFile()
-            if p:
-                paths.append(p)
-        if not paths:
-            return
+        if md.hasUrls():
+            for url in md.urls():
+                p = url.toLocalFile()
+                if p:
+                    paths.append(p)
         total = 0
         for path in paths:
+            nodes = []
             try:
                 nodes = eng.parse_local_file(path)
-            except Exception as e:
-                self._ui_log(f"导入失败 {path}: {e}", "ERROR")
-                continue
+            except Exception as e1:
+                try:
+                    text = _P(path).read_text(encoding="utf-8", errors="ignore")
+                    if hasattr(eng, "parse_nodes_any"):
+                        nodes = eng.parse_nodes_any(text)
+                    else:
+                        nodes = eng.parse_share_links(text)
+                except Exception as e2:
+                    self._ui_log(f"导入失败 {path}: {e1} / {e2}", "ERROR")
+                    continue
             if not nodes:
                 self._ui_log(f"未解析到节点: {path}", "WARN")
                 continue
+            stem = _P(path).stem
+            for n in nodes:
+                if isinstance(n, dict) and not n.get("_group"):
+                    n["_group"] = f"本地：{stem}"
             self._merge_nodes(nodes)
             total += len(nodes)
-            self._ui_log(f"拖入导入 {Path(path).name}: {len(nodes)} 节点")
+            self._ui_log(f"拖入导入 {_P(path).name}: {len(nodes)} 节点")
+        if not paths and md.hasText():
+            text = md.text() or ""
+            try:
+                nodes = eng.parse_nodes_any(text) if hasattr(eng, "parse_nodes_any") else eng.parse_share_links(text)
+            except Exception as e:
+                self._ui_log(f"拖入文本失败: {e}", "ERROR")
+                nodes = []
+            if nodes:
+                for n in nodes:
+                    if isinstance(n, dict):
+                        n.setdefault("_group", "单节点")
+                self._merge_nodes(nodes)
+                total += len(nodes)
         if total:
+            try:
+                self._refresh_table()
+            except Exception:
+                pass
+            try:
+                self._rebuild_group_tabs()
+            except Exception:
+                pass
+            try:
+                self._save_state()
+            except Exception:
+                pass
             self._ui_log(f"拖入完成，当前共 {len(self.nodes)} 节点")
+        event.acceptProposedAction()
+
 
     def closeEvent(self, event):
         if self.chk_tray.isChecked():
@@ -1701,6 +1758,21 @@ class MainWindow(QMainWindow):
         hdr.setSortIndicator(col, Qt.AscendingOrder if self._sort_asc else Qt.DescendingOrder)
         hdr.setSortIndicatorShown(True)
 
+    def _fmt_traffic(self, v):
+        try:
+            if v in (None, "", "-"):
+                return ""
+            n = float(v)
+            if n < 1024:
+                return f"{int(n)} B"
+            if n < 1024 ** 2:
+                return f"{n/1024:.1f} KB"
+            if n < 1024 ** 3:
+                return f"{n/(1024**2):.1f} MB"
+            return f"{n/(1024**3):.2f} GB"
+        except Exception:
+            return str(v) if v else ""
+
     def _mid_ellipsis(self, text: str, max_len: int = 28) -> str:
         s = str(text or "")
         if len(s) <= max_len:
@@ -1781,8 +1853,10 @@ class MainWindow(QMainWindow):
                 self._mid_ellipsis(g or "-", 16),
                 lat_s,
                 (f'{n.get("speed")} MB/s' if n.get("speed") not in (None, "", "-") else "-"),
-                str(n.get("traffic") or n.get("node_traffic") or "-"),
-                str(n.get("total_traffic") or "-"),
+                self._fmt_traffic(n.get("up_today") or n.get("upload_today")),
+                self._fmt_traffic(n.get("down_today") or n.get("download_today")),
+                self._fmt_traffic(n.get("up_total") or n.get("upload_total")),
+                self._fmt_traffic(n.get("down_total") or n.get("download_total")),
             ]
             is_active = self._is_active_node(n)
             for col, v in enumerate(vals):
