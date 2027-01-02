@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.48"
+APP_VERSION = "0.1.49"
 
 
 def list_available_cores():
@@ -1525,15 +1525,33 @@ def reset_system_proxy_full():
 
 def restart_as_user(extra_args=None):
     """以普通用户重新启动当前程序，并退出本进程（用于退出 TUN 后降权）。"""
-    import sys, os, subprocess
+    import sys, os, subprocess, time
     try:
+        # 去掉 --resume-tun
+        argv = [a for a in sys.argv[1:] if a not in ("--resume-tun",)]
         args = list(extra_args or [])
         if getattr(sys, "frozen", False):
-            cmd = [sys.executable] + [a for a in sys.argv[1:] if a not in ("--resume-tun",)] + args
+            # PyInstaller: sys.executable 即 Orbit.exe
+            cmd = [sys.executable] + argv + args
         else:
-            cmd = [sys.executable, os.path.abspath(sys.argv[0])] + [a for a in sys.argv[1:] if a not in ("--resume-tun",)] + args
-        # 非 elevate 启动
-        subprocess.Popen(cmd, cwd=os.getcwd())
+            cmd = [sys.executable, os.path.abspath(sys.argv[0])] + argv + args
+        # CREATE_NEW_PROCESS_GROUP | DETACHED
+        flags = 0
+        if sys.platform == "win32":
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        subprocess.Popen(
+            cmd,
+            cwd=os.path.dirname(os.path.abspath(cmd[0])) or os.getcwd(),
+            close_fds=True,
+            creationflags=flags,
+            env={k: v for k, v in os.environ.items() if k.upper() not in ("ORBIT_ADMIN",)},
+        )
+        time.sleep(0.3)
         os._exit(0)
-    except Exception:
+    except Exception as e:
+        try:
+            print("restart_as_user failed:", e)
+        except Exception:
+            pass
         return False
+

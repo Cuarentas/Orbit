@@ -25,6 +25,35 @@ import dialogs
 # ─────────────── workers ───────────────
 
 
+def _active_star_icon(size=14):
+    """红色圆形五角星（对齐 Orbit logo-connected 风格）"""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QBrush(QColor(220, 38, 38)))
+    p.setPen(Qt.NoPen)
+    p.drawEllipse(0, 0, size-1, size-1)
+    # 白星
+    from PySide6.QtCore import QPointF
+    import math
+    cx = cy = (size-1)/2
+    r_out, r_in = size*0.38, size*0.16
+    pts = []
+    for i in range(10):
+        ang = math.radians(-90 + i*36)
+        r = r_out if i % 2 == 0 else r_in
+        pts.append(QPointF(cx + r*math.cos(ang), cy + r*math.sin(ang)))
+    path = QPainterPath()
+    path.moveTo(pts[0])
+    for pt in pts[1:]:
+        path.lineTo(pt)
+    path.closeSubpath()
+    p.setBrush(QBrush(QColor(255, 255, 255)))
+    p.drawPath(path)
+    p.end()
+    return QIcon(pm)
+
 def _parse_lat(val):
     """把延迟转成 int；失败返回 None；超时返回 -1。"""
     if val is None or val == "" or val == -2:
@@ -305,7 +334,7 @@ def _make_tool_icon(kind: str, size: int = 16, color="#3B82F6") -> QIcon:
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
     if kind in ('pencil', 'edit', 'pen'):
-        pass  # 不镜像：笔尖左下、笔头右上
+        pass
     pen = QPen(QColor(color))
     pen.setWidthF(1.7)
     pen.setCapStyle(Qt.RoundCap)
@@ -314,27 +343,23 @@ def _make_tool_icon(kind: str, size: int = 16, color="#3B82F6") -> QIcon:
     p.setBrush(Qt.NoBrush)
     s = float(size)
     if kind == "pencil":
-        # 笔尖左下、笔杆右上（不镜像）
-        pen.setWidthF(1.5)
+        # 简洁编辑图标：方框 + 斜向笔
+        pen.setWidthF(1.6)
         p.setPen(pen)
-        # 记事本
-        p.drawRoundedRect(int(s * 0.12), int(s * 0.14), int(s * 0.48), int(s * 0.70), 2, 2)
-        p.drawLine(QPointF(s * 0.22, s * 0.32), QPointF(s * 0.48, s * 0.32))
-        p.drawLine(QPointF(s * 0.22, s * 0.46), QPointF(s * 0.48, s * 0.46))
-        p.drawLine(QPointF(s * 0.22, s * 0.60), QPointF(s * 0.42, s * 0.60))
-        # 斜笔：笔尖左下 → 笔头右上
-        pen.setWidthF(2.0)
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(int(s*0.18), int(s*0.16), int(s*0.52), int(s*0.64), 3, 3)
+        pen.setWidthF(2.2)
         p.setPen(pen)
-        p.setBrush(QBrush(QColor(color)))
+        # 笔身
+        p.drawLine(QPointF(s*0.48, s*0.72), QPointF(s*0.82, s*0.28))
+        # 笔尖
         tip = QPainterPath()
-        tip.moveTo(s * 0.28, s * 0.88)   # 笔尖
-        tip.lineTo(s * 0.40, s * 0.72)
-        tip.lineTo(s * 0.34, s * 0.68)
+        tip.moveTo(s*0.42, s*0.80)
+        tip.lineTo(s*0.52, s*0.68)
+        tip.lineTo(s*0.46, s*0.64)
         tip.closeSubpath()
-        p.drawPath(tip)
-        p.drawLine(QPointF(s * 0.38, s * 0.70), QPointF(s * 0.82, s * 0.22))  # 笔杆
         p.setBrush(QBrush(QColor(color)))
-        p.drawEllipse(QPointF(s * 0.84, s * 0.20), s * 0.06, s * 0.06)  # 笔头
+        p.drawPath(tip)
 
     elif kind == "plus":
         p.drawLine(QPointF(s*0.5, s*0.22), QPointF(s*0.5, s*0.78))
@@ -416,6 +441,35 @@ class ToggleSwitch(QCheckBox):
 
 
 
+
+def _active_star_icon(size=14):
+    """红色圆形五角星（对齐 Orbit logo-connected 风格）"""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QBrush(QColor(220, 38, 38)))
+    p.setPen(Qt.NoPen)
+    p.drawEllipse(0, 0, size-1, size-1)
+    # 白星
+    from PySide6.QtCore import QPointF
+    import math
+    cx = cy = (size-1)/2
+    r_out, r_in = size*0.38, size*0.16
+    pts = []
+    for i in range(10):
+        ang = math.radians(-90 + i*36)
+        r = r_out if i % 2 == 0 else r_in
+        pts.append(QPointF(cx + r*math.cos(ang), cy + r*math.sin(ang)))
+    path = QPainterPath()
+    path.moveTo(pts[0])
+    for pt in pts[1:]:
+        path.lineTo(pt)
+    path.closeSubpath()
+    p.setBrush(QBrush(QColor(255, 255, 255)))
+    p.drawPath(path)
+    p.end()
+    return QIcon(pm)
 
 def _parse_lat(val):
     """把延迟转成 int；失败返回 None。"""
@@ -2134,7 +2188,7 @@ class MainWindow(QMainWindow):
             tls = str(n.get("tls") or n.get("security") or "") or "-"
             is_active = self._is_active_node(n)
             is_running = bool(self.running and is_active)
-            star = "★ " if is_active else ""
+            star = ""  # 活动标记改用红色圆形星图标
             vals = [
                 "",  # 序号稍后写
                 str(n.get("protocol") or "").upper(),
@@ -2167,6 +2221,11 @@ class MainWindow(QMainWindow):
             for col, v in enumerate(vals):
                 item = QTableWidgetItem(str(v) if col != 0 else str(row + 1))
                 item.setData(Qt.UserRole, eng.node_key(n))
+                if col == 2 and is_active:
+                    try:
+                        item.setIcon(_active_star_icon(14))
+                    except Exception:
+                        item.setText("★ " + str(n.get("name") or ""))
                 if col == 3:
                     item.setToolTip(str(n.get("address") or ""))
                 if col == 7:
@@ -2182,18 +2241,19 @@ class MainWindow(QMainWindow):
                     item.setForeground(fg if col != 2 else (name_color or fg))
                     if col == 2:
                         f = item.font(); f.setBold(True); item.setFont(f)
-                # 延迟颜色（最后上色）：<500绿 500-999黄 >=1000红 超时红
+                # 延迟颜色（最后上色，不依赖外层 lat_s）
                 if col == 8:
                     lat_n = _parse_lat(lat)
-                    if lat_s == "超时" or lat_n == -1:
-                        item.setForeground(QColor("#DC2626"))
-                    elif isinstance(lat_n, int) and lat_n >= 0:
-                        if lat_n < 500:
-                            item.setForeground(QColor("#16A34A"))  # 绿
-                        elif lat_n < 1000:
-                            item.setForeground(QColor("#EAB308"))  # 黄
-                        else:
-                            item.setForeground(QColor("#DC2626"))  # 红
+                    if lat_n is None:
+                        pass
+                    elif lat_n == -1:
+                        item.setForeground(QBrush(QColor(220, 38, 38)))  # 超时 红
+                    elif lat_n < 500:
+                        item.setForeground(QBrush(QColor(22, 163, 74)))   # <500 绿
+                    elif lat_n < 1000:
+                        item.setForeground(QBrush(QColor(202, 138, 4)))   # 500-999 黄
+                    else:
+                        item.setForeground(QBrush(QColor(220, 38, 38)))   # >=1000 红
                 self.table.setItem(row, col, item)
         self.table.blockSignals(False)
         try:
@@ -3041,7 +3101,12 @@ class MainWindow(QMainWindow):
                 self._ui_log("TUN 已关闭，已恢复常规模式")
                 # 若当前是管理员，自动重启为普通用户
                 try:
-                    if eng.is_admin():
+                    need_drop = False
+                    try:
+                        need_drop = bool(eng.is_admin())
+                    except Exception:
+                        need_drop = "管理员" in (self.windowTitle() or "")
+                    if need_drop:
                         self._ui_log("正在以普通权限重新启动…")
                         try:
                             self.hide()
@@ -3049,7 +3114,9 @@ class MainWindow(QMainWindow):
                                 self.tray.hide()
                         except Exception:
                             pass
-                        eng.restart_as_user()
+                        ok = eng.restart_as_user()
+                        if ok is False:
+                            self._ui_log("降权重启失败，请手动关闭后普通方式打开", "WARN")
                         return
                 except Exception as e:
                     self._ui_log(f"降权重启失败（可手动重开）: {e}", "WARN")
