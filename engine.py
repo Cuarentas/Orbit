@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.29"
+APP_VERSION = "0.1.30"
 
 
 def list_available_cores():
@@ -1182,7 +1182,7 @@ def build_mihomo_config(node: dict, socks_port: int = 10808, http_port: int = 10
     else:
         proxy = {"name": "proxy", "type": "ss", "server": address, "port": port, "cipher": "aes-128-gcm", "password": "x"}
 
-    return {
+    cfg = {
         "mixed-port": socks_port,
         "port": http_port,
         "socks-port": socks_port,
@@ -1193,6 +1193,20 @@ def build_mihomo_config(node: dict, socks_port: int = 10808, http_port: int = 10
         "proxy-groups": [{"name": "PROXY", "type": "select", "proxies": ["proxy"]}],
         "rules": ["GEOIP,CN,DIRECT", "MATCH,PROXY"],
     }
+    if tun:
+        cfg["tun"] = {
+            "enable": True,
+            "stack": "system",
+            "auto-route": True,
+            "auto-detect-interface": True,
+            "dns-hijack": ["any:53"],
+        }
+        cfg["dns"] = {
+            "enable": True,
+            "enhanced-mode": "fake-ip",
+            "nameserver": ["8.8.8.8", "1.1.1.1"],
+        }
+    return cfg
 
 
 

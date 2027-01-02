@@ -67,17 +67,27 @@ class StartWorker(QThread):
     log = Signal(str, str)
     done = Signal(bool, str)
 
-    def __init__(self, node: dict, socks: int, http: int, parent=None):
+    def __init__(self, node: dict, socks: int, http: int, parent=None, tun: bool = False):
         super().__init__(parent)
         self.node = node
         self.socks = socks
         self.http = http
+        self.tun = bool(tun)
         self.proc = None
         self.core_key = "xray"
 
     def run(self):
         try:
             key, exe = eng.pick_core_for_node(self.node)
+            # TUN 优先 mihomo / sing-box（Xray Win 下 TUN 支持弱）
+            if self.tun:
+                for prefer in ("mihomo", "sing-box"):
+                    p = eng.find_core_exe(prefer)
+                    if p:
+                        key, exe = prefer, p
+                        break
+                else:
+                    self.log.emit("TUN 需要 mihomo 或 sing-box 核心，请放入 core 目录", "WARN")
             self.core_key = key or "xray"
             self.core_path = exe or ""
             if not exe:
@@ -96,12 +106,12 @@ class StartWorker(QThread):
 
             core_dir = eng.get_core_dir()
             if self.core_key == "sing-box":
-                cfg = eng.build_singbox_config(self.node, self.socks, self.http)
+                cfg = eng.build_singbox_config(self.node, self.socks, self.http, tun=self.tun)
                 cfg_path = core_dir / "singbox-config.json"
                 cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
                 cmd = [exe, "run", "-c", str(cfg_path)]
             elif self.core_key == "mihomo":
-                cfg = eng.build_mihomo_config(self.node, self.socks, self.http)
+                cfg = eng.build_mihomo_config(self.node, self.socks, self.http, tun=self.tun)
                 cfg_path = core_dir / "mihomo-config.yaml"
                 # 简易 YAML
                 try:
@@ -128,7 +138,7 @@ class StartWorker(QThread):
                 cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
                 cmd = [exe, "client", "-c", str(cfg_path)]
             else:
-                cfg = eng.build_xray_config(self.node, self.socks, self.http)
+                cfg = eng.build_xray_config(self.node, self.socks, self.http, tun=self.tun)
                 cfg_path = core_dir / "config.json"
                 cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
                 cmd = [exe, "run", "-config", str(cfg_path)]
@@ -455,7 +465,7 @@ class MainWindow(QMainWindow):
 
     def _confirm_select_node(self, node: dict):
 
-        """正式选定：记录当前节点、刷新「● 活动」标记、更新底栏，不启动核心。"""
+        """正式选定：记录当前节点、刷新「★」标记、更新底栏，不启动核心。"""
         if not node:
             return
         self.current_node = node
@@ -911,6 +921,7 @@ class MainWindow(QMainWindow):
         tun_lab = QLabel("启用 Tun")
         tun_lab.setStyleSheet("font-size:12px;color:#4B5563;")
         self.chk_tun = ToggleSwitch()
+        self.chk_tun.toggled.connect(self._on_tun_toggled)
         tun_name = QLabel("TUN")
         tun_name.setStyleSheet("color:#374151;font-size:12px;")
         tun_l.addWidget(tun_name)
@@ -1374,7 +1385,7 @@ class MainWindow(QMainWindow):
         if not node:
             self._ui_log("请先选中一个节点再测速", "WARN")
             return
-        self._run_ping([node], select_best=True)
+        self._run_ping([node], select_best=False)
 
     def _on_ping_group(self):
         """仪表盘：测当前分组全部节点（多线程）"""
@@ -1735,14 +1746,14 @@ class MainWindow(QMainWindow):
             vals = [
                 "",  # 稍后按显示顺序重编号
                 str(n.get("protocol") or "").upper(),
-                (("● 活动  " if self._is_active_node(n) else "") + str(n.get("name") or "")),
+                (("★ " if self._is_active_node(n) else "") + str(n.get("name") or "")),
                 self._mid_ellipsis(str(n.get("address") or ""), 36),
                 str(n.get("port") or ""),
                 str(n.get("network") or n.get("transport") or "-"),
                 tls or "-",
                 self._mid_ellipsis(g or "-", 16),
                 lat_s,
-                str(n.get("speed") or "-"),
+                (f'{n.get("speed")} MB/s' if n.get("speed") not in (None, "", "-") else "-"),
                 str(n.get("traffic") or n.get("node_traffic") or "-"),
                 str(n.get("total_traffic") or "-"),
             ]
@@ -2465,6 +2476,29 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
 
+
+    def _on_tun_toggled(self, checked: bool):
+        """开启/关闭 TUN：运行中则热重启核心。"""
+        if checked:
+            self._ui_log("已请求开启 TUN（需管理员权限，使用 mihomo/sing-box）")
+            try:
+                self.set_icon_state("tun")
+            except Exception:
+                pass
+        else:
+            self._ui_log("已关闭 TUN")
+        if self.running and self.current_node:
+            # 热重启以应用 TUN 配置
+            try:
+                self._on_start()
+            except Exception as e:
+                self._ui_log(f"TUN 切换失败: {e}", "ERROR")
+        else:
+            try:
+                self._apply_status()
+            except Exception:
+                pass
+
     def _on_start(self):
         node = self._selected_node()
         if self.running:
@@ -2561,7 +2595,7 @@ class MainWindow(QMainWindow):
                 self.running = False
             return
 
-        self._start_worker = StartWorker(node, self.socks_port, self.http_port)
+        self._start_worker = StartWorker(node, self.socks_port, self.http_port, tun=bool(getattr(self, "chk_tun", None) and self.chk_tun.isChecked()))
         self._start_worker.log.connect(lambda t, lv: self._log(t, lv))
         self._start_worker.done.connect(self._on_start_done)
         self._start_worker.start()
