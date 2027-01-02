@@ -251,7 +251,7 @@ jobs:
             if (-not (Test-Path $fp)) { throw "missing core file: $f" }
             Write-Host "OK $f $((Get-Item $fp).Length)"
           }
-          
+
           # Hysteria2 第四核心（API 限流时回退直链，失败不中断构建）
           if (-not ((Test-Path "core-cache\hysteria.exe") -and ((Get-Item "core-cache\hysteria.exe").Length -gt 1000))) {
             Write-Host "resolving hysteria latest..."
@@ -287,8 +287,6 @@ jobs:
           Get-ChildItem core -File | ForEach-Object { Write-Host ("  {0} {1}" -f $_.Name, $_.Length) }
 
       - name: Sync APP_VERSION with release tag
-
-
         shell: pwsh
         run: |
           $ver = "${{ env.VERSION }}"
@@ -300,7 +298,6 @@ jobs:
           $py2 = [regex]::Replace($py, 'APP_VERSION\s*=\s*"[^"]*"', ('APP_VERSION = "{0}"' -f $ver))
           [System.IO.File]::WriteAllText((Resolve-Path "main.py").Path, $py2, [System.Text.UTF8Encoding]::new($false))
           Select-String -Path main.py,engine.py -Pattern 'APP_VERSION' | Select-Object -First 3
-
 
       - name: Pack icons → assets.orb（删除明文 icons 前）
         shell: bash
@@ -325,7 +322,6 @@ jobs:
         run: |
           python -m PyInstaller --noconfirm --clean --log-level WARN --onedir --windowed --name Orbit --icon orbit.ico --hidden-import=engine --hidden-import=PySide6.QtCore --hidden-import=PySide6.QtGui --hidden-import=PySide6.QtWidgets --exclude-module=PySide6.QtWebEngine --exclude-module=PySide6.QtWebEngineCore --exclude-module=PySide6.QtWebEngineWidgets --exclude-module=PySide6.QtWebChannel --exclude-module=PySide6.Qt3DCore --exclude-module=PySide6.Qt3DRender --exclude-module=PySide6.Qt3DInput --exclude-module=PySide6.Qt3DLogic --exclude-module=PySide6.QtCharts --exclude-module=PySide6.QtDataVisualization --exclude-module=PySide6.QtPdf --exclude-module=PySide6.QtPdfWidgets --exclude-module=PySide6.QtMultimedia --exclude-module=PySide6.QtMultimediaWidgets --exclude-module=PySide6.QtBluetooth --exclude-module=PySide6.QtNfc --exclude-module=PySide6.QtPositioning --exclude-module=PySide6.QtSensors --exclude-module=PySide6.QtSerialPort --exclude-module=PySide6.QtQuick --exclude-module=PySide6.QtQuickWidgets --exclude-module=PySide6.QtQml --exclude-module=PySide6.QtRemoteObjects --exclude-module=PySide6.QtTextToSpeech --exclude-module=PySide6.QtHttpServer --exclude-module=PySide6.QtGraphs --add-data "assets.orb;." main.py
 
-      
       - name: Generate README from FEATURES
         shell: pwsh
         run: |
@@ -347,7 +343,7 @@ jobs:
           Copy-Item -Path "core\xray.exe" -Destination "$coreDir\xray.exe" -Force
           # 图标：仅 assets.orb（无明文 icons）
           if (Test-Path "assets.orb") {
-            Copy-Item -Path "assets.orb" -Destination "$distDirssets.orb" -Force
+            Copy-Item -Path "assets.orb" -Destination "$distDir\assets.orb" -Force
             Write-Host "已复制 assets.orb"
           }
           Copy-Item -Path "core\geoip.dat" -Destination "$coreDir\geoip.dat" -Force
@@ -391,16 +387,44 @@ jobs:
 
           $zipPath = "dist\Orbit.zip"
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          # .NET ZipFile 通常比 if (Test-Path "$distDir\icons") { Remove-Item "$distDir\icons" -Recurse -Force }
+          # .NET ZipFile 通常比 Compress-Archive 更快
           if ((Test-Path "assets.orb") -and -not (Test-Path "$distDir\assets.orb")) {
             Copy-Item "assets.orb" "$distDir\assets.orb" -Force
           }
-          Compress-Archive 更快
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path $distDir), (Join-Path (Resolve-Path "dist") "Orbit.zip"))
           $zipInfo = Get-Item $zipPath
           Write-Host "打包完成: $($zipInfo.Name)  大小: $([math]::Round($zipInfo.Length / 1MB, 2)) MB"
 
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 优先用前面「解析版本号」写入的 VERSION（支持留空自动递增）
+          VER="${VERSION:-}"
+          if [ -z "${VER}" ]; then
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              VER="${{ github.event.inputs.version }}"
+            else
+              VER="${GITHUB_REF_NAME}"
+            fi
+          fi
+          VER="$(echo "${VER}" | tr -d '[:space:]')"
+          if [ -z "${VER}" ]; then
+            echo "::error::版本号为空，请填写或检查自动递增步骤"
+            exit 1
+          fi
+          if [[ ! "${VER}" =~ ^v ]]; then
+            VER="v${VER}"
+          fi
+          if [ "${VER}" = "v" ]; then
+            echo "::error::版本号无效（只有 v），请填写完整版本如 v0.20.5"
+            exit 1
+          fi
+          echo "tag=${VER}" >> "$GITHUB_OUTPUT"
+          echo "VERSION=${VER}" >> "$GITHUB_ENV"
+          echo "使用版本号: ${VER}"
 
       - name: Update README to match current package
         id: readme
@@ -542,6 +566,7 @@ jobs:
           $utf8 = New-Object System.Text.UTF8Encoding $false
           [System.IO.File]::WriteAllText("$pwd\README.md", $readme, $utf8)
           Write-Host "README detailed style OK ($verTag)"
+          "readme_changed=true" >> $env:GITHUB_OUTPUT
 
       - name: Commit updated README
         if: steps.readme.outputs.readme_changed == 'true'
@@ -560,37 +585,6 @@ jobs:
           name: Orbit
           path: dist/Orbit.zip
           if-no-files-found: error
-
-      - name: Determine version
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-          # 优先用前面「解析版本号」写入的 VERSION（支持留空自动递增）
-          VER="${VERSION:-}"
-          if [ -z "${VER}" ]; then
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              VER="${{ github.event.inputs.version }}"
-            else
-              VER="${GITHUB_REF_NAME}"
-            fi
-          fi
-          VER="$(echo "${VER}" | tr -d '[:space:]')"
-          if [ -z "${VER}" ]; then
-            echo "::error::版本号为空，请填写或检查自动递增步骤"
-            exit 1
-          fi
-          if [[ ! "${VER}" =~ ^v ]]; then
-            VER="v${VER}"
-          fi
-          if [ "${VER}" = "v" ]; then
-            echo "::error::版本号无效（只有 v），请填写完整版本如 v0.20.5"
-            exit 1
-          fi
-          echo "tag=${VER}" >> "$GITHUB_OUTPUT"
-          echo "VERSION=${VER}" >> "$GITHUB_ENV"
-          echo "使用版本号: ${VER}"
-
 
       - name: Normalize README badges (single row only)
         shell: pwsh
@@ -619,7 +613,6 @@ jobs:
             Write-Host "README unchanged"
           }
 
-      
       - name: 生成发布说明（自动并入 RELEASE_NOTES.md）
         shell: bash
         run: |
@@ -665,4 +658,3 @@ jobs:
           body_path: release_body.md
           draft: false
           prerelease: ${{ github.event.inputs.prerelease || false }}
-          
