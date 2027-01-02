@@ -83,7 +83,7 @@ class StartWorker(QThread):
             except Exception:
                 pass
             import time as _t
-            _t.sleep(0.35)
+            _t.sleep(0.15)
             key, exe = eng.pick_core_for_node(self.node)
             # TUN 优先 mihomo / sing-box（Xray Win 下 TUN 支持弱）
             if self.tun:
@@ -909,6 +909,12 @@ class MainWindow(QMainWindow):
         # 拖放导入
         self.table.setAcceptDrops(True)
         self.setAcceptDrops(True)
+        try:
+            self.table.viewport().setAcceptDrops(True)
+            self.table.viewport().installEventFilter(self)
+            self.installEventFilter(self)
+        except Exception:
+            pass
         return wrap
 
     def _build_footer(self) -> QWidget:
@@ -1258,6 +1264,22 @@ class MainWindow(QMainWindow):
             pass
         QApplication.instance().quit()
 
+
+    def eventFilter(self, obj, event):
+        try:
+            from PySide6.QtCore import QEvent
+            et = event.type()
+            if et in (QEvent.DragEnter, QEvent.DragMove):
+                md = event.mimeData()
+                if md and (md.hasUrls() or md.hasText()):
+                    event.acceptProposedAction()
+                    return True
+            if et == QEvent.Drop:
+                self.dropEvent(event)
+                return True
+        except Exception:
+            pass
+        return super().eventFilter(obj, event)
 
     def dragEnterEvent(self, event):
         md = event.mimeData()
@@ -1803,10 +1825,34 @@ class MainWindow(QMainWindow):
         except Exception:
             return False
 
-    def _refresh_table(self, filter_kw: str = None):
+    def _scroll_to_current(self):
+        try:
+            if not self.current_node:
+                return
+            key = eng.node_key(self.current_node)
+            for r in range(self.table.rowCount()):
+                it = self.table.item(r, 0)
+                if it and it.data(Qt.UserRole) == key:
+                    self.table.selectRow(r)
+                    self.table.scrollToItem(it)
+                    break
+        except Exception:
+            pass
 
+    def _purge_empty_nodes(self):
+        self.nodes = [
+            n for n in (self.nodes or [])
+            if isinstance(n, dict) and (str(n.get("address") or "").strip() or str(n.get("name") or "").strip())
+        ]
+
+    def _refresh_table(self, filter_kw: str = None):
+        try:
+            self._purge_empty_nodes()
+        except Exception:
+            pass
         kw = (filter_kw if filter_kw is not None else self.ed_search.text()).strip().lower()
         self.table.setSortingEnabled(False)
+        self.table.clearContents()
         self.table.setRowCount(0)
         shown = 0
         for n in self.nodes:
@@ -2603,6 +2649,19 @@ class MainWindow(QMainWindow):
                     self.chk_tun.blockSignals(False)
                     return
                 self.current_node = node
+                from PySide6.QtWidgets import QMessageBox
+                ret = QMessageBox.question(
+                    self, "TUN",
+                    "TUN 会修改系统路由，失败时可能影响其它代理软件。\n"
+                    "建议仅在管理员下使用，并确保 core 中有 mihomo。\n\n确定开启？",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if ret != QMessageBox.Yes:
+                    self.chk_tun.blockSignals(True)
+                    self.chk_tun.setChecked(False)
+                    self.chk_tun.blockSignals(False)
+                    return
                 self._ui_log("正在开启 TUN…")
                 try:
                     eng.set_windows_proxy(False, self.socks_port, self.http_port)
@@ -2612,6 +2671,8 @@ class MainWindow(QMainWindow):
                     eng.kill_all_cores()
                 except Exception:
                     pass
+                import time as _t
+                _t.sleep(0.5)
                 self.running = False
                 self.proxy_proc = None
                 self._on_start()
@@ -2761,6 +2822,11 @@ class MainWindow(QMainWindow):
                 wn = getattr(self._start_worker, "node", None)
                 if wn:
                     self.current_node = wn
+            except Exception:
+                pass
+            try:
+                self._refresh_table()
+                self._scroll_to_current()
             except Exception:
                 pass
             try: self.set_icon_state("connected")
@@ -2913,11 +2979,42 @@ class MainWindow(QMainWindow):
 
 
 def _ensure_single_instance() -> bool:
-    """已有实例则激活并退出当前进程。返回 True 表示可继续启动。"""
+    """已有实例则提示并退出。返回 True 表示可继续启动。"""
+    # Windows 互斥，跨权限更稳
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.CreateMutexW(None, False, "Global\\OrbitProxySingleInstance_v035")
+        err = kernel32.GetLastError()
+        # ERROR_ALREADY_EXISTS = 183
+        if err == 183:
+            try:
+                from PySide6.QtWidgets import QMessageBox
+                QMessageBox.information(None, "Orbit", "Orbit 已在运行，不能重复打开。")
+            except Exception:
+                pass
+            # 尝试激活已有窗口
+            try:
+                socket = QLocalSocket()
+                socket.connectToServer("OrbitSingleInstance_v1")
+                if socket.waitForConnected(300):
+                    socket.write(b"ACTIVATE")
+                    socket.flush()
+                    socket.waitForBytesWritten(200)
+                    socket.disconnectFromServer()
+            except Exception:
+                pass
+            return False
+        app = QApplication.instance()
+        if app is not None:
+            app._orbit_mutex = handle
+    except Exception:
+        pass
+
     server_name = "OrbitSingleInstance_v1"
     socket = QLocalSocket()
     socket.connectToServer(server_name)
-    if socket.waitForConnected(200):
+    if socket.waitForConnected(250):
         try:
             socket.write(b"ACTIVATE")
             socket.flush()
@@ -2925,16 +3022,21 @@ def _ensure_single_instance() -> bool:
         except Exception:
             pass
         socket.disconnectFromServer()
+        try:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.information(None, "Orbit", "Orbit 已在运行，不能重复打开。")
+        except Exception:
+            pass
         return False
-    # 作为服务端占用名
+
     server = QLocalServer()
     try:
         QLocalServer.removeServer(server_name)
     except Exception:
         pass
     if not server.listen(server_name):
-        return True  # 听失败也允许启动，避免误杀
-    # 挂到 app 上防止 GC
+        # 仍允许：mutex 已挡住多数重复
+        return True
     app = QApplication.instance()
     if app is not None:
         app._orbit_local_server = server
@@ -2944,9 +3046,8 @@ def _ensure_single_instance() -> bool:
                 conn = server.nextPendingConnection()
                 if conn:
                     conn.waitForReadyRead(200)
-                    # 激活已有窗口
                     for w in QApplication.topLevelWidgets():
-                        if isinstance(w, MainWindow):
+                        if w.__class__.__name__ == "MainWindow":
                             w.showNormal()
                             w.raise_()
                             w.activateWindow()
@@ -2956,6 +3057,7 @@ def _ensure_single_instance() -> bool:
 
         server.newConnection.connect(_on_new)
     return True
+
 
 
 def main():
@@ -3001,6 +3103,9 @@ def main():
     try:
         if not _ensure_single_instance():
             return 0
+        import atexit
+        atexit.register(lambda: eng.kill_all_cores())
+        atexit.register(lambda: eng.set_windows_proxy(False, 10808, 10809))
         win = MainWindow()
         win.show()
         if False:  # boot.log 已取消

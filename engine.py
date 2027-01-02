@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.34"
+APP_VERSION = "0.1.35"
 
 
 def list_available_cores():
@@ -237,7 +237,10 @@ def ensure_admin():
             params = f'"{script}"' + (f" {rest}" if rest else "")
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params or None, None, 1)
         if int(ret) > 32:
-            sys.exit(0)
+            try:
+                os._exit(0)
+            except Exception:
+                sys.exit(0)
     except Exception:
         pass
     return False
