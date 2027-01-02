@@ -87,7 +87,8 @@ class StartWorker(QThread):
                         key, exe = prefer, p
                         break
                 else:
-                    self.log.emit("TUN 需要 mihomo 或 sing-box 核心，请放入 core 目录", "WARN")
+                    self.log.emit("TUN 需要 mihomo 或 sing-box 核心，请放入 core 目录；本次以普通代理启动", "WARN")
+                    self.tun = False
             self.core_key = key or "xray"
             self.core_path = exe or ""
             if not exe:
@@ -501,7 +502,7 @@ class MainWindow(QMainWindow):
                 self.sb_latency.setText(f"延迟: {lat_s}")
         except Exception:
             pass
-        self._ui_log(f"已选定节点: {name}")
+        self._ui_log(f"已正式选定节点: {name}（★）")
         try:
             self._apply_status()
         except Exception:
@@ -2172,17 +2173,22 @@ class MainWindow(QMainWindow):
                     self.sp_http.blockSignals(False)
             except Exception:
                 pass
-            self.set_icon_state("disconnected")
+            try:
+                self.set_icon_state("disconnected")
+            except Exception:
+                pass
             self._ui_log("已清除系统代理，代理已停止")
-            QTimer.singleShot(50, lambda: self.set_icon_state("disconnected"))
-            QTimer.singleShot(200, lambda: self.set_icon_state("disconnected"))
-            try: self.set_icon_state("disconnected")
-            except Exception: pass
             self._apply_status()
         elif "自动配置" in text or text.strip() == "系统代理":
-            node = self._selected_node() or self.current_node
+            # 对标 v2rayN：优先已回车正式选定的节点；否则用当前高亮并自动正式选定
+            node = self.current_node or getattr(self, "_preselect_node", None) or self._selected_node()
+            if node and node is not self.current_node:
+                try:
+                    self._confirm_select_node(node)
+                except Exception:
+                    self.current_node = node
             if not node:
-                self._ui_log("请先选择节点再设置系统代理", "WARN")
+                self._ui_log("请先单击节点并按回车正式选定，再开系统代理", "WARN")
                 self.cmb_sysproxy.blockSignals(True)
                 for i in range(self.cmb_sysproxy.count()):
                     if "清除" in self.cmb_sysproxy.itemText(i):

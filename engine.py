@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.31"
+APP_VERSION = "0.1.32"
 
 
 def list_available_cores():
@@ -261,7 +261,12 @@ def write_core_log(text: str, core_key: str = "xray"):
 
 
 def settings_path() -> Path:
-    return get_base_dir() / "orbit_orbit_settings.json"
+    d = get_base_dir() / "data"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    return d / "orbit_settings.json"
 
 def load_settings() -> dict:
     p = settings_path()
@@ -503,7 +508,7 @@ def find_core_exe(name: str) -> Optional[Path]:
 
 
 
-def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 10809, allow_lan: bool = False) -> dict:
+def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 10809, allow_lan: bool = False, tun: bool = False) -> dict:
     """Xray 26.12+：出站必须用扁平 settings（address/port/…），禁止 vnext / servers。"""
     listen = "0.0.0.0" if allow_lan else "127.0.0.1"
     proto = (node.get("protocol") or "").lower()
@@ -990,7 +995,7 @@ def parse_clash_yaml(text: str, group: str = "Clash"):
 
 
 
-def build_singbox_config(node: dict, socks_port: int = 10808, http_port: int = 10809, allow_lan: bool = False) -> dict:
+def build_singbox_config(node: dict, socks_port: int = 10808, http_port: int = 10809, allow_lan: bool = False, tun: bool = False) -> dict:
     """sing-box 1.8+ 兼容配置：入站无顶层 udp 字段。"""
     listen = "0.0.0.0" if allow_lan else "127.0.0.1"
     proto = (node.get("protocol") or "").lower()
@@ -1130,7 +1135,7 @@ def build_singbox_config(node: dict, socks_port: int = 10808, http_port: int = 1
         outbound = {"tag": tag, "type": "direct"}
 
     # mixed 收 SOCKS；http 收浏览器系统代理（必须有，否则 ProxyServer:http_port 无监听）
-    return {
+    cfg = {
         "log": {"level": "warn"},
         "inbounds": [
             {
@@ -1156,12 +1161,27 @@ def build_singbox_config(node: dict, socks_port: int = 10808, http_port: int = 1
                 {"ip_is_private": True, "outbound": "direct"},
             ],
             "final": tag,
+            "auto_detect_interface": True,
         },
     }
+    if tun:
+        cfg["inbounds"].insert(0, {
+            "type": "tun",
+            "tag": "tun-in",
+            "interface_name": "orbit-tun",
+            "inet4_address": "172.19.0.1/30",
+            "mtu": 9000,
+            "auto_route": True,
+            "strict_route": False,
+            "stack": "system",
+            "sniff": True,
+        })
+    return cfg
 
 
 
-def build_mihomo_config(node: dict, socks_port: int = 10808, http_port: int = 10809, allow_lan: bool = False) -> dict:
+
+def build_mihomo_config(node: dict, socks_port: int = 10808, http_port: int = 10809, allow_lan: bool = False, tun: bool = False) -> dict:
     """mihomo/Clash Meta 最小配置。"""
     proto = (node.get("protocol") or "").lower()
     if proto in ("ss",):
