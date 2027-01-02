@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.44"
+APP_VERSION = "0.1.45"
 
 
 def list_available_cores():
@@ -114,10 +114,7 @@ def import_yaml_file(path: str, mode: str = "auto") -> dict:
 
 
 def start_custom_profile(profile: dict, socks_port: int = 10808, http_port: int = 10809):
-    """mihomo/Clash 整份配置：mixed-port 与 HTTP 都绑到可代理端口。
-    系统代理使用 http_port；若仅 mixed 则 http_port 与 socks 相同。
-    返回 (proc, key, exe, proxy_port) 其中 proxy_port 给系统代理。
-    """
+    """整份 Clash/mihomo YAML：保留 rules/dns/proxy-groups，仅统一本地端口。"""
     import subprocess, sys, re as _re
     from pathlib import Path
     cfg = profile.get("config_path") or profile.get("address") or ""
@@ -131,31 +128,32 @@ def start_custom_profile(profile: dict, socks_port: int = 10808, http_port: int 
             if exe:
                 break
     if not exe:
-        raise FileNotFoundError("未找到 mihomo/sing-box/xray，请放入 core/ 目录")
+        raise FileNotFoundError("未找到 mihomo/sing-box/xray")
 
     raw = Path(cfg).read_text(encoding="utf-8", errors="ignore")
-    # 统一端口：mixed-port / port / socks-port 都指向 socks_port
-    # 系统代理走 mixed（HTTP 兼容），避免 20809 无监听
     listen = int(socks_port)
 
-    def _force_port(text, key, port):
-        if _re.search(rf"(?m)^\s*{_re.escape(key)}\s*:", text):
-            return _re.sub(rf"(?m)^(\s*{_re.escape(key)}\s*:\s*)\d+", rf"\g<1>{port}", text)
-        return f"{key}: {port}\n" + text
+    def _force_port(text, k, port):
+        if _re.search(rf"(?m)^\s*{_re.escape(k)}\s*:", text):
+            return _re.sub(rf"(?m)^(\s*{_re.escape(k)}\s*:\s*)\d+", rf"\g<1>{port}", text)
+        return text
 
     raw2 = raw
-    # 去掉可能冲突的 redir/tproxy 端口占用
-    for k in ("mixed-port", "port", "socks-port", "socks_port", "mixed_port"):
-        raw2 = _force_port(raw2, k.replace("_", "-") if "socks" in k or "mixed" in k else k, listen)
-    # 再强制一次标准字段
-    raw2 = _force_port(raw2, "mixed-port", listen)
-    raw2 = _force_port(raw2, "port", listen)
-    raw2 = _force_port(raw2, "socks-port", listen)
+    for k in ("mixed-port", "port", "socks-port"):
+        raw2 = _force_port(raw2, k, listen)
+    if not _re.search(r"(?m)^\s*mixed-port\s*:", raw2):
+        raw2 = f"mixed-port: {listen}\n" + raw2
     if not _re.search(r"(?m)^\s*allow-lan\s*:", raw2):
         raw2 = "allow-lan: true\n" + raw2
     else:
         raw2 = _re.sub(r"(?m)^(\s*allow-lan\s*:\s*)\S+", r"\g<1>true", raw2)
-    # 关闭外部控制器随机端口冲突可选
+    if _re.search(r"(?m)^\s*tun\s*:", raw2):
+        raw2 = _re.sub(r"(?m)^(\s*tun\s*:\s*\n(?:\s{2,}[^\n]*\n)*)", "tun:\n  enable: false\n", raw2, count=1)
+    if _re.search(r"(?m)^\s*external-controller\s*:", raw2):
+        raw2 = _re.sub(r"(?m)^(\s*external-controller\s*:\s*).*$", r"\g<1>127.0.0.1:9090", raw2)
+    else:
+        raw2 = "external-controller: 127.0.0.1:9090\n" + raw2
+
     tmp_cfg = Path(exe).resolve().parent / "orbit-custom-run.yaml"
     tmp_cfg.write_text(raw2, encoding="utf-8")
 
@@ -171,7 +169,6 @@ def start_custom_profile(profile: dict, socks_port: int = 10808, http_port: int 
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         creationflags=creation, text=True, encoding="utf-8", errors="replace",
     )
-    # 第4返回值：系统代理应指向的端口（mixed）
     return proc, key, exe, listen
 
 
@@ -1418,6 +1415,11 @@ def get_core_version(exe_path: str) -> str:
             [exe_path, "version"], capture_output=True, text=True, timeout=4,
             creationflags=0x08000000 if sys.platform == "win32" else 0,
         )
+        if not ((r.stdout or "") + (r.stderr or "")).strip():
+            r = subprocess.run(
+                [exe_path, "-v"], capture_output=True, text=True, timeout=4,
+            creationflags=0x08000000 if sys.platform == "win32" else 0,
+        )
         text = (r.stdout or "") + "\n" + (r.stderr or "")
         m = _re.search(r"(\d+\.\d+\.\d+)", text)
         if m:
@@ -1501,3 +1503,21 @@ def icon_from_name(name: str, search_dirs=None):
     if not pm.loadFromData(raw):
         return QIcon()
     return QIcon(pm)
+
+
+def reset_system_proxy_full():
+    """彻底清理系统代理 / WinHTTP，减轻对其他代理软件的影响。"""
+    try:
+        set_windows_proxy(False, 10808, 10809)
+    except Exception:
+        pass
+    try:
+        import subprocess, sys
+        if sys.platform == "win32":
+            subprocess.run(
+                ["netsh", "winhttp", "reset", "proxy"],
+                capture_output=True, timeout=5,
+                creationflags=0x08000000,
+            )
+    except Exception:
+        pass

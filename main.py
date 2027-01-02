@@ -305,20 +305,24 @@ def _make_tool_icon(kind: str, size: int = 16, color="#3B82F6") -> QIcon:
     p.setBrush(Qt.NoBrush)
     s = float(size)
     if kind == "pencil":
-        # 对标常见「编辑」笔形（斜笔+笔尖）
-        pen.setWidthF(2.0)
+        # 记事本+笔 = 编辑
+        pen.setWidthF(1.4)
         p.setPen(pen)
-        p.drawLine(QPointF(s*0.32, s*0.68), QPointF(s*0.74, s*0.26))
+        p.drawRoundedRect(int(s * 0.14), int(s * 0.10), int(s * 0.50), int(s * 0.76), 2, 2)
+        p.drawLine(QPointF(s * 0.24, s * 0.30), QPointF(s * 0.52, s * 0.30))
+        p.drawLine(QPointF(s * 0.24, s * 0.46), QPointF(s * 0.52, s * 0.46))
+        p.drawLine(QPointF(s * 0.24, s * 0.62), QPointF(s * 0.44, s * 0.62))
+        pen.setWidthF(1.8)
+        p.setPen(pen)
+        p.setBrush(QBrush(QColor(color)))
         tip = QPainterPath()
-        tip.moveTo(s*0.30, s*0.70)
-        tip.lineTo(s*0.16, s*0.90)
-        tip.lineTo(s*0.38, s*0.78)
+        tip.moveTo(s * 0.58, s * 0.72)
+        tip.lineTo(s * 0.90, s * 0.38)
+        tip.lineTo(s * 0.78, s * 0.28)
+        tip.lineTo(s * 0.48, s * 0.62)
         tip.closeSubpath()
-        p.fillPath(tip, QBrush(QColor(color)))
-        p.drawLine(QPointF(s*0.66, s*0.18), QPointF(s*0.84, s*0.36))
-        pen.setWidthF(1.2)
-        p.setPen(pen)
-        p.drawLine(QPointF(s*0.40, s*0.60), QPointF(s*0.58, s*0.42))
+        p.drawPath(tip)
+
     elif kind == "plus":
         p.drawLine(QPointF(s*0.5, s*0.22), QPointF(s*0.5, s*0.78))
         p.drawLine(QPointF(s*0.22, s*0.5), QPointF(s*0.78, s*0.5))
@@ -2474,7 +2478,7 @@ class MainWindow(QMainWindow):
             self.proxy_proc = None
             self.running = False
             try:
-                eng.set_windows_proxy(False, self.socks_port, self.http_port)
+                (eng.reset_system_proxy_full() if hasattr(eng, "reset_system_proxy_full") else eng.set_windows_proxy(False, self.socks_port, self.http_port))
             except Exception as e:
                 self._ui_log(f"清除代理失败: {e}", "WARN")
             try:
@@ -2598,12 +2602,58 @@ class MainWindow(QMainWindow):
 
     
     
+    def _toggle_favorite(self):
+        n = self._selected_node()
+        if not n:
+            self._ui_log("请先选择节点", "WARN")
+            return
+        g = str(n.get("_group") or n.get("group") or "")
+        if g == "收藏":
+            n["_group"] = n.pop("_fav_from", None) or "单节点"
+            self._ui_log(f"已取消收藏: {n.get('name')}")
+        else:
+            n["_fav_from"] = g
+            n["_group"] = "收藏"
+            self._ui_log(f"已收藏: {n.get('name')}")
+        try:
+            self._ensure_groups_from_nodes()
+            self._rebuild_group_chips()
+            self._refresh_table()
+            self._save_state()
+        except Exception as e:
+            self._ui_log(f"收藏失败: {e}", "WARN")
+
+    def _ensure_groups_from_nodes(self):
+        names = []
+        has_fav = False
+        for n in (self.nodes or []):
+            g = str(n.get("_group") or n.get("group") or "").strip()
+            if not g or g == "所有":
+                continue
+            if g == "收藏":
+                has_fav = True
+                continue
+            if g not in names:
+                names.append(g)
+        ordered = []
+        for g in (self._groups or []):
+            if g in ("所有", "收藏"):
+                continue
+            if g in names and g not in ordered:
+                ordered.append(g)
+        for g in names:
+            if g not in ordered:
+                ordered.append(g)
+        self._groups = ["所有"] + ordered + (["收藏"] if has_fav else [])
+
     def _on_table_context_menu(self, pos):
+
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
         menu.setStyleSheet("QMenu{background:#fff;border:1px solid #E5E7EB;border-radius:8px;padding:4px;} QMenu::item{padding:6px 18px;border-radius:6px;} QMenu::item:selected{background:#EFF6FF;}")
         act_active = menu.addAction("设为活动\tEnter")
         act_edit = menu.addAction("编辑\tCtrl+D")
+        act_fav = menu.addAction("收藏 / 取消收藏")
         menu.addSeparator()
         act_clone = menu.addAction("克隆所选")
         act_del = menu.addAction("移除所选 (多选)\tBack")
@@ -2629,6 +2679,8 @@ class MainWindow(QMainWindow):
                 pass
         elif act == act_edit and node:
             self._open_node_edit_dialog(node)
+        elif act == act_fav and node:
+            self._toggle_favorite()
         elif act == act_clone and node:
             import copy
             n2 = copy.deepcopy(node)
@@ -2897,7 +2949,7 @@ class MainWindow(QMainWindow):
                 # 已是管理员：异步开启，避免 UI 卡死
                 QTimer.singleShot(50, self._tun_start_safe)
             else:
-                self._ui_log("正在关闭 TUN 并清理…")
+                self._ui_log("正在关闭 TUN，恢复常规模式…")
                 try:
                     self._on_stop()
                 except Exception as e:
@@ -2907,14 +2959,38 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
                 try:
-                    eng.set_windows_proxy(False, self.socks_port, self.http_port)
+                    eng.reset_system_proxy_full()
                 except Exception:
-                    pass
+                    try:
+                        (eng.reset_system_proxy_full() if hasattr(eng, "reset_system_proxy_full") else eng.set_windows_proxy(False, self.socks_port, self.http_port))
+                    except Exception:
+                        pass
                 try:
                     self.set_icon_state("disconnected")
                 except Exception:
                     pass
-                self._apply_status()
+                # 回到常规模式：清除系统代理选项、恢复拖入
+                try:
+                    self.cmb_sysproxy.blockSignals(True)
+                    # 找「清除系统代理」项
+                    for i in range(self.cmb_sysproxy.count()):
+                        if "清除" in self.cmb_sysproxy.itemText(i):
+                            self.cmb_sysproxy.setCurrentIndex(i)
+                            break
+                    self.cmb_sysproxy.blockSignals(False)
+                except Exception:
+                    pass
+                try:
+                    self._enable_elevated_drag_drop()
+                except Exception:
+                    pass
+                self.running = False
+                try:
+                    self._apply_status()
+                    self._update_title()
+                except Exception:
+                    pass
+                self._ui_log("TUN 已关闭，已恢复常规模式（可再拖入节点）")
         except Exception as e:
             self._ui_log(f"TUN 操作异常: {e}", "ERROR")
             try:
@@ -2925,7 +3001,7 @@ class MainWindow(QMainWindow):
                 pass
             try:
                 eng.kill_all_cores()
-                eng.set_windows_proxy(False, self.socks_port, self.http_port)
+                (eng.reset_system_proxy_full() if hasattr(eng, "reset_system_proxy_full") else eng.set_windows_proxy(False, self.socks_port, self.http_port))
             except Exception:
                 pass
 
@@ -3028,7 +3104,7 @@ class MainWindow(QMainWindow):
                 return
             self._ui_log("正在开启 TUN…")
             try:
-                eng.set_windows_proxy(False, self.socks_port, self.http_port)
+                (eng.reset_system_proxy_full() if hasattr(eng, "reset_system_proxy_full") else eng.set_windows_proxy(False, self.socks_port, self.http_port))
             except Exception:
                 pass
             try:
@@ -3208,7 +3284,7 @@ class MainWindow(QMainWindow):
             try:
                 tun_on = bool(getattr(self, "chk_tun", None) and self.chk_tun.isChecked())
                 if tun_on:
-                    eng.set_windows_proxy(False, self.socks_port, self.http_port)
+                    (eng.reset_system_proxy_full() if hasattr(eng, "reset_system_proxy_full") else eng.set_windows_proxy(False, self.socks_port, self.http_port))
                     self._ui_log("TUN 模式：不设置系统代理")
                     try:
                         self.set_icon_state("tun")
@@ -3293,7 +3369,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         try:
-            eng.set_windows_proxy(False, self.socks_port, self.http_port)
+            (eng.reset_system_proxy_full() if hasattr(eng, "reset_system_proxy_full") else eng.set_windows_proxy(False, self.socks_port, self.http_port))
         except Exception as e:
             self._ui_log(f"还原系统代理异常: {e}", "WARN")
         # 规则：仅停止后恢复 10808/10809；运行中换节点不回切
