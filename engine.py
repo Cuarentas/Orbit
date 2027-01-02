@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.41"
+APP_VERSION = "0.1.42"
 
 
 def list_available_cores():
@@ -242,19 +242,24 @@ def ensure_admin(extra_args=None):
             base = [a for a in sys.argv[1:] if a not in ("--resume-tun",)]
             all_args = [script] + base + args
             params = " ".join(f'"{a}"' for a in all_args)
-        # 写标记，方便新进程恢复 TUN
+        # 标记：若 UI 已写入节点 key 则保留，勿覆盖
         try:
             flag = Path(DATA_DIR) / "pending_tun.flag"
             flag.parent.mkdir(parents=True, exist_ok=True)
-            flag.write_text("1", encoding="utf-8")
+            if not flag.exists():
+                flag.write_text("1", encoding="utf-8")
         except Exception:
             pass
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params or None, None, 1)
         if int(ret) > 32:
+            # 立即退出，避免任务栏双图标
             try:
                 os._exit(0)
             except Exception:
-                sys.exit(0)
+                try:
+                    sys.exit(0)
+                except Exception:
+                    pass
         return False
     except Exception:
         return False

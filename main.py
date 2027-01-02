@@ -623,8 +623,8 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_table(), 1)
         root.addWidget(self._build_footer())
 
-        self.resize(1360, 820)
-        self.setMinimumSize(1200, 720)
+        self.resize(1180, 800)
+        self.setMinimumSize(1000, 680)
         self.setStyleSheet("QMainWindow{background:#F3F4F6;}""QPushButton{border-radius:8px;}""QLineEdit{border-radius:14px;}""QComboBox{border-radius:6px;}")
 
         # 启动/停止不在顶栏占位，走菜单与托盘（对标 v2rayN）
@@ -869,10 +869,11 @@ class MainWindow(QMainWindow):
         # 保证总上传/总下载列可见
         try:
             hdr = self.table.horizontalHeader()
-            hdr.setStretchLastSection(False)
             from PySide6.QtWidgets import QHeaderView
             hdr.setSectionResizeMode(QHeaderView.Interactive)
-            widths = [36, 64, 140, 110, 48, 60, 48, 72, 60, 68, 70, 70, 70, 70]
+            # 总下载列吸收剩余宽度，消除右侧空白条
+            hdr.setStretchLastSection(True)
+            widths = [34, 58, 130, 100, 46, 56, 46, 68, 58, 72, 68, 68, 68, 68]
             for ci, w in enumerate(widths):
                 self.table.setColumnWidth(ci, w)
             hdr.setMinimumSectionSize(36)
@@ -955,7 +956,7 @@ class MainWindow(QMainWindow):
         lab_ar = QLabel("自动刷新")
         lab_ar.setStyleSheet("color:#6B7280;font-size:12px;")
         self.chk_log_autorefresh = ToggleSwitch()
-        self.chk_log_autorefresh.setChecked(False)
+        self.chk_log_autorefresh.setChecked(True)
         lab_as = QLabel("自动滚动到末尾")
         lab_as.setStyleSheet("color:#6B7280;font-size:12px;")
         self.chk_log_autoscroll = ToggleSwitch()
@@ -1025,9 +1026,13 @@ class MainWindow(QMainWindow):
         self.chk_tun.toggled.connect(self._on_tun_toggled)
         tun_name = QLabel("TUN")
         tun_name.setStyleSheet("color:#374151;font-size:12px;")
-        tun_l.addWidget(tun_name)
-        tun_l.addWidget(self.chk_tun)
-        tun_wrap.setMinimumWidth(100)
+        tun_l.setSpacing(4)
+        tun_l.setContentsMargins(0, 0, 4, 0)
+        tun_l.addWidget(tun_name, 0)
+        tun_l.addWidget(self.chk_tun, 0)
+        tun_l.addStretch(0)
+        tun_wrap.setMinimumWidth(0)
+        tun_wrap.setMaximumWidth(78)
         grid.addWidget(tun_wrap)
 
         sp = QVBoxLayout(); sp.setSpacing(1)
@@ -2769,6 +2774,10 @@ class MainWindow(QMainWindow):
 
 
     def _on_tun_toggled(self, checked: bool):
+        if getattr(self, "_tun_toggle_busy", False):
+            return
+        self._tun_toggle_busy = True
+        QTimer.singleShot(1500, lambda: setattr(self, "_tun_toggle_busy", False))
         """开启/关闭 TUN。失败时不闪退，自动清理。"""
         try:
             if checked:
@@ -2810,7 +2819,22 @@ class MainWindow(QMainWindow):
                             self._on_stop()
                         except Exception:
                             pass
+                        try:
+                            self.hide()
+                            if getattr(self, "tray", None):
+                                self.tray.hide()
+                            from PySide6.QtWidgets import QApplication
+                            QApplication.processEvents()
+                        except Exception:
+                            pass
                         eng.ensure_admin(extra_args=["--resume-tun"])
+                        # ensure_admin 成功会 os._exit；若返回说明提权失败
+                        try:
+                            self.show()
+                            if getattr(self, "tray", None):
+                                self.tray.show()
+                        except Exception:
+                            pass
                         return
                 except Exception as e:
                     self._ui_log(f"提权检查失败: {e}", "WARN")
