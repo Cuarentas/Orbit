@@ -445,21 +445,22 @@ class MainWindow(QMainWindow):
 
     def _confirm_select_node(self, node: dict):
 
-        """正式选定：记录当前节点、高亮行、更新底栏，不启动核心。"""
+        """正式选定：记录当前节点、刷新「● 活动」标记、更新底栏，不启动核心。"""
         if not node:
             return
         self.current_node = node
-        # 高亮对应行
         try:
-            vis = self._visible_nodes()
-            for r, n in enumerate(vis):
-                if n is node or (
-                    n.get("address") == node.get("address")
-                    and str(n.get("port")) == str(node.get("port"))
-                    and (n.get("name") or "") == (node.get("name") or "")
-                ):
+            self._refresh_table()
+        except Exception:
+            pass
+        # 高亮并滚动到活动行
+        try:
+            key = eng.node_key(node)
+            for r in range(self.table.rowCount()):
+                it = self.table.item(r, 0)
+                if it and it.data(Qt.UserRole) == key:
                     self.table.selectRow(r)
-                    self.table.scrollToItem(self.table.item(r, 0) or self.table.item(r, 1))
+                    self.table.scrollToItem(it)
                     break
         except Exception:
             pass
@@ -1054,18 +1055,35 @@ class MainWindow(QMainWindow):
 
     
     def _apply_win_round(self):
-        """窗口圆角：Win11 DWM；失败时用样式表圆角控件。"""
+        """窗口/控件圆角。
+        - Win11: DWMWA_WINDOW_CORNER_PREFERENCE
+        - Win10: SetWindowRgn 圆角裁剪（系统标题栏窗口也能圆角）
+        - 控件: 全局 QSS border-radius
+        """
         try:
             import ctypes
             from ctypes import wintypes
             hwnd = int(self.winId())
-            # DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2
-            pref = ctypes.c_int(2)
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                wintypes.HWND(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref)
-            )
+            # 1) Win11 原生圆角
+            try:
+                pref = ctypes.c_int(2)  # DWMWCP_ROUND
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    wintypes.HWND(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref)
+                )
+            except Exception:
+                pass
+            # 2) Win10 可用的区域圆角（对所有 Win 生效）
+            try:
+                w, h = max(1, self.width()), max(1, self.height())
+                radius = 16
+                rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius)
+                if rgn:
+                    ctypes.windll.user32.SetWindowRgn(hwnd, rgn, True)
+            except Exception:
+                pass
         except Exception:
             pass
+        # 3) 控件圆角（标签/按钮/输入框/表格等）
         try:
             extra = """
             QPushButton,QToolButton{border-radius:10px;}
@@ -1073,11 +1091,27 @@ class MainWindow(QMainWindow):
             QFrame,QGroupBox{border-radius:10px;}
             QTableWidget{border-radius:8px;border:1px solid #E5E7EB;}
             QHeaderView::section{border-radius:4px;padding:4px;background:#F1F5F9;}
-            QTextEdit{border-radius:8px;}
-            QMenu{border-radius:8px;}
+            QTextEdit,QPlainTextEdit{border-radius:8px;}
+            QMenu{border-radius:8px;padding:4px;}
+            QMenu::item{border-radius:6px;padding:6px 18px;}
             QComboBox QAbstractItemView{border-radius:8px;background:#fff;}
+            QLabel[chip="true"]{border-radius:10px;padding:4px 10px;}
             """
-            self.setStyleSheet((self.styleSheet() or "") + extra)
+            # 避免重复追加
+            ss = self.styleSheet() or ""
+            if "CreateRoundRectRgn" not in ss and "QMenu::item{border-radius" not in ss:
+                self.setStyleSheet(ss + extra)
+        except Exception:
+            pass
+
+    def resizeEvent(self, event):
+        try:
+            super().resizeEvent(event)
+        except Exception:
+            pass
+        # 尺寸变化时重设圆角区域
+        try:
+            self._apply_win_round()
         except Exception:
             pass
 
@@ -1534,6 +1568,27 @@ class MainWindow(QMainWindow):
         right = keep - left
         return s[:left] + "..." + s[-right:]
 
+    
+    def _is_active_node(self, n: dict) -> bool:
+        """当前「活动」节点：以 current_node 为准（选定即标记；热切后跟新节点）。"""
+        if not n or not self.current_node:
+            return False
+        try:
+            if eng.node_key(n) == eng.node_key(self.current_node):
+                return True
+        except Exception:
+            pass
+        # 宽松兜底：同地址+端口+名称
+        try:
+            c = self.current_node
+            return (
+                str(n.get("address") or "") == str(c.get("address") or "")
+                and str(n.get("port") or "") == str(c.get("port") or "")
+                and str(n.get("name") or "") == str(c.get("name") or "")
+            )
+        except Exception:
+            return False
+
     def _refresh_table(self, filter_kw: str = None):
 
         kw = (filter_kw if filter_kw is not None else self.ed_search.text()).strip().lower()
@@ -1572,7 +1627,7 @@ class MainWindow(QMainWindow):
             vals = [
                 "",  # 稍后按显示顺序重编号
                 str(n.get("protocol") or "").upper(),
-                (("● 活动  " if (self.running and self.current_node and eng.node_key(n) == eng.node_key(self.current_node)) else "") + str(n.get("name") or "")),
+                (("● 活动  " if self._is_active_node(n) else "") + str(n.get("name") or "")),
                 self._mid_ellipsis(str(n.get("address") or ""), 36),
                 str(n.get("port") or ""),
                 str(n.get("network") or n.get("transport") or "-"),
@@ -1583,15 +1638,7 @@ class MainWindow(QMainWindow):
                 str(n.get("traffic") or n.get("node_traffic") or "-"),
                 str(n.get("total_traffic") or "-"),
             ]
-            is_active = False
-            try:
-                is_active = bool(
-                    self.running
-                    and self.current_node
-                    and eng.node_key(n) == eng.node_key(self.current_node)
-                )
-            except Exception:
-                is_active = False
+            is_active = self._is_active_node(n)
             for col, v in enumerate(vals):
                 item = QTableWidgetItem(str(v))
                 item.setData(Qt.UserRole, eng.node_key(n))
@@ -1600,12 +1647,16 @@ class MainWindow(QMainWindow):
                 if col == 7:
                     item.setToolTip(g or "")
                 if is_active:
-                    # BackgroundRole 比 setBackground 更能抵抗样式表覆盖
-                    item.setData(Qt.BackgroundRole, QColor("#BFDBFE"))
-                    item.setBackground(QColor("#BFDBFE"))
+                    # 未开代理：浅蓝；已开代理：深蓝（对标 v2rayN）
+                    if self.running:
+                        bg, fg = QColor("#2563EB"), QColor("#FFFFFF")
+                    else:
+                        bg, fg = QColor("#BFDBFE"), QColor("#1E3A8A")
+                    item.setData(Qt.BackgroundRole, bg)
+                    item.setBackground(bg)
+                    item.setData(Qt.ForegroundRole, fg)
+                    item.setForeground(fg)
                     if col == 2:
-                        item.setData(Qt.ForegroundRole, QColor("#B91C1C"))
-                        item.setForeground(QColor("#B91C1C"))
                         f = item.font(); f.setBold(True); item.setFont(f)
                 if col == 0:
                     item.setData(Qt.DisplayRole, str(shown + 1))
