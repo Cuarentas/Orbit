@@ -301,10 +301,29 @@ jobs:
           [System.IO.File]::WriteAllText((Resolve-Path "main.py").Path, $py2, [System.Text.UTF8Encoding]::new($false))
           Select-String -Path main.py,engine.py -Pattern 'APP_VERSION' | Select-Object -First 3
 
+
+      - name: Pack icons → assets.orb（删除明文 icons 前）
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, ".")
+          import engine
+          ok = engine.pack_icons_dir("icons", "assets.orb")
+          print("pack ok" if ok else "pack fail")
+          import os
+          assert os.path.isfile("assets.orb"), "assets.orb missing"
+          print("size", os.path.getsize("assets.orb"))
+          PY
+          # 保留 orbit.ico 仅给 PyInstaller 窗口图标用（编译进 exe，不进发布目录）
+          mkdir -p /tmp/orbit_ico_backup
+          cp icons/orbit.ico /tmp/orbit_ico_backup/ 2>/dev/null || true
+          cp icons/orbit.ico ./orbit.ico 2>/dev/null || true
+
       - name: Build with PyInstaller (onedir, slim Qt)
         shell: cmd
         run: |
-          python -m PyInstaller --noconfirm --clean --log-level WARN --onedir --windowed --name Orbit --icon icons\orbit.ico --hidden-import=engine --hidden-import=PySide6.QtCore --hidden-import=PySide6.QtGui --hidden-import=PySide6.QtWidgets --exclude-module=PySide6.QtWebEngine --exclude-module=PySide6.QtWebEngineCore --exclude-module=PySide6.QtWebEngineWidgets --exclude-module=PySide6.QtWebChannel --exclude-module=PySide6.Qt3DCore --exclude-module=PySide6.Qt3DRender --exclude-module=PySide6.Qt3DInput --exclude-module=PySide6.Qt3DLogic --exclude-module=PySide6.QtCharts --exclude-module=PySide6.QtDataVisualization --exclude-module=PySide6.QtPdf --exclude-module=PySide6.QtPdfWidgets --exclude-module=PySide6.QtMultimedia --exclude-module=PySide6.QtMultimediaWidgets --exclude-module=PySide6.QtBluetooth --exclude-module=PySide6.QtNfc --exclude-module=PySide6.QtPositioning --exclude-module=PySide6.QtSensors --exclude-module=PySide6.QtSerialPort --exclude-module=PySide6.QtQuick --exclude-module=PySide6.QtQuickWidgets --exclude-module=PySide6.QtQml --exclude-module=PySide6.QtRemoteObjects --exclude-module=PySide6.QtTextToSpeech --exclude-module=PySide6.QtHttpServer --exclude-module=PySide6.QtGraphs --add-data "icons;icons" main.py
+          python -m PyInstaller --noconfirm --clean --log-level WARN --onedir --windowed --name Orbit --icon orbit.ico --hidden-import=engine --hidden-import=PySide6.QtCore --hidden-import=PySide6.QtGui --hidden-import=PySide6.QtWidgets --exclude-module=PySide6.QtWebEngine --exclude-module=PySide6.QtWebEngineCore --exclude-module=PySide6.QtWebEngineWidgets --exclude-module=PySide6.QtWebChannel --exclude-module=PySide6.Qt3DCore --exclude-module=PySide6.Qt3DRender --exclude-module=PySide6.Qt3DInput --exclude-module=PySide6.Qt3DLogic --exclude-module=PySide6.QtCharts --exclude-module=PySide6.QtDataVisualization --exclude-module=PySide6.QtPdf --exclude-module=PySide6.QtPdfWidgets --exclude-module=PySide6.QtMultimedia --exclude-module=PySide6.QtMultimediaWidgets --exclude-module=PySide6.QtBluetooth --exclude-module=PySide6.QtNfc --exclude-module=PySide6.QtPositioning --exclude-module=PySide6.QtSensors --exclude-module=PySide6.QtSerialPort --exclude-module=PySide6.QtQuick --exclude-module=PySide6.QtQuickWidgets --exclude-module=PySide6.QtQml --exclude-module=PySide6.QtRemoteObjects --exclude-module=PySide6.QtTextToSpeech --exclude-module=PySide6.QtHttpServer --exclude-module=PySide6.QtGraphs --add-data "assets.orb;." main.py
 
       
       - name: Generate README from FEATURES
@@ -326,10 +345,10 @@ jobs:
 
           # 复制核心与 geo 数据
           Copy-Item -Path "core\xray.exe" -Destination "$coreDir\xray.exe" -Force
-          # 图标资源
-          if (Test-Path "icons") {
-            Copy-Item -Path "icons" -Destination "$distDir\icons" -Recurse -Force
-            Write-Host "已复制 icons"
+          # 图标：仅 assets.orb（无明文 icons）
+          if (Test-Path "assets.orb") {
+            Copy-Item -Path "assets.orb" -Destination "$distDirssets.orb" -Force
+            Write-Host "已复制 assets.orb"
           }
           Copy-Item -Path "core\geoip.dat" -Destination "$coreDir\geoip.dat" -Force
           Copy-Item -Path "core\geosite.dat" -Destination "$coreDir\geosite.dat" -Force
@@ -372,7 +391,11 @@ jobs:
 
           $zipPath = "dist\Orbit.zip"
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          # .NET ZipFile 通常比 Compress-Archive 更快
+          # .NET ZipFile 通常比 if (Test-Path "$distDir\icons") { Remove-Item "$distDir\icons" -Recurse -Force }
+          if ((Test-Path "assets.orb") -and -not (Test-Path "$distDir\assets.orb")) {
+            Copy-Item "assets.orb" "$distDir\assets.orb" -Force
+          }
+          Compress-Archive 更快
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path $distDir), (Join-Path (Resolve-Path "dist") "Orbit.zip"))
           $zipInfo = Get-Item $zipPath
@@ -530,23 +553,6 @@ jobs:
           git commit -m "docs: 同步 README 与当前发布包"
           git push
         continue-on-error: true
-
-      
-      - name: Pack icons to assets.orb and remove plain icons
-        shell: bash
-        run: |
-          python - <<'PY'
-          import sys
-          sys.path.insert(0, ".")
-          try:
-              import engine
-              engine.pack_icons_dir("icons", "assets.orb")
-              print("packed assets.orb")
-          except Exception as e:
-              print("pack failed", e)
-          PY
-          rm -rf icons
-          ls -la assets.orb || true
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
