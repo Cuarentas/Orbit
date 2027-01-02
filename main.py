@@ -1457,11 +1457,34 @@ class MainWindow(QMainWindow):
             "WARN" if level in ("warn", "warning") else "INFO"))
 
     def _copy_log(self):
-        self.log.selectAll()
-        self.log.copy()
-        self._ui_log("日志已复制")
+        try:
+            self.log.selectAll()
+            self.log.copy()
+            self.log.moveCursor(QTextCursor.End)
+        except Exception:
+            pass
 
-    
+    def _clear_log(self):
+        try:
+            self._log_lines = []
+            self.log.clear()
+        except Exception:
+            pass
+
+    def _apply_log_filter(self):
+        try:
+            kw = (getattr(self, "ed_log_filter", None).text() if getattr(self, "ed_log_filter", None) else "") or ""
+            kw = kw.strip().lower()
+            self.log.clear()
+            for level, html in (getattr(self, "_log_lines", None) or []):
+                if kw and kw not in str(html).lower():
+                    continue
+                self.log.append(html)
+            if getattr(self, "chk_log_autoscroll", None) is None or self.chk_log_autoscroll.isChecked():
+                self.log.moveCursor(QTextCursor.End)
+        except Exception:
+            pass
+
     def _open_url(self, url: str):
         try:
             import webbrowser
@@ -3230,7 +3253,13 @@ def main():
             pass
         try:
             from PySide6.QtWidgets import QMessageBox
-            QMessageBox.critical(None, "Orbit 启动失败", err[-1500:])
+            box = QMessageBox(None)
+            box.setIcon(QMessageBox.Critical)
+            box.setWindowTitle("Orbit 启动失败")
+            box.setText(err[-1500:])
+            box.setStandardButtons(QMessageBox.Ok)
+            box.button(QMessageBox.Ok).setText("确定")
+            box.exec()
         except Exception:
             pass
         return 1
