@@ -14,7 +14,7 @@ from typing import List, Optional
 
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtCore import Qt, QThread, Signal, QSize, QTimer
-from PySide6.QtGui import QAction, QFont, QIcon, QColor, QTextCharFormat, QTextCursor, QPixmap
+from PySide6.QtGui import QAction, QFont, QIcon, QColor, QBrush, QTextCharFormat, QTextCursor, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QSplitter, QToolBar, QToolButton, QLabel, QPushButton, QLineEdit, QComboBox, QTableWidget,
@@ -823,7 +823,7 @@ class MainWindow(QMainWindow):
         self.table.customContextMenuRequested.connect(self._on_table_context_menu)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
+        self.table.setAlternatingRowColors(False)  # 避免盖住「活动」行底色
         self.table.setFocusPolicy(Qt.StrongFocus)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.verticalHeader().setVisible(False)
@@ -835,7 +835,7 @@ class MainWindow(QMainWindow):
             "QTableWidget{border:none;background:#FFFFFF;alternate-background-color:#F9FAFB;gridline-color:#E5E7EB;}"
             "QHeaderView::section{background:#F9FAFB;padding:6px 8px;border:none;border-right:1px solid #E5E7EB;border-bottom:1px solid #E5E7EB;font-weight:600;color:#4B5563;}"
             "QTableWidget::item{border-bottom:1px solid #EEF0F3;}"
-            "QTableWidget::item:selected{background:#3B82F6;color:white;}"
+            "QTableWidget::item:selected{background:#93C5FD;color:#0F172A;}"
         )
         hdr = self.table.horizontalHeader()
         hdr.setSectionsMovable(True)
@@ -1583,7 +1583,15 @@ class MainWindow(QMainWindow):
                 str(n.get("traffic") or n.get("node_traffic") or "-"),
                 str(n.get("total_traffic") or "-"),
             ]
-            is_active = bool(self.running and self.current_node and eng.node_key(n) == eng.node_key(self.current_node))
+            is_active = False
+            try:
+                is_active = bool(
+                    self.running
+                    and self.current_node
+                    and eng.node_key(n) == eng.node_key(self.current_node)
+                )
+            except Exception:
+                is_active = False
             for col, v in enumerate(vals):
                 item = QTableWidgetItem(str(v))
                 item.setData(Qt.UserRole, eng.node_key(n))
@@ -1592,9 +1600,12 @@ class MainWindow(QMainWindow):
                 if col == 7:
                     item.setToolTip(g or "")
                 if is_active:
-                    item.setBackground(QColor("#DBEAFE"))
+                    # BackgroundRole 比 setBackground 更能抵抗样式表覆盖
+                    item.setData(Qt.BackgroundRole, QColor("#BFDBFE"))
+                    item.setBackground(QColor("#BFDBFE"))
                     if col == 2:
-                        item.setForeground(QColor("#DC2626"))
+                        item.setData(Qt.ForegroundRole, QColor("#B91C1C"))
+                        item.setForeground(QColor("#B91C1C"))
                         f = item.font(); f.setBold(True); item.setFont(f)
                 if col == 0:
                     item.setData(Qt.DisplayRole, str(shown + 1))
@@ -2403,10 +2414,26 @@ class MainWindow(QMainWindow):
         if ok:
             self.running = True
             self.proxy_proc = getattr(self._start_worker, "proc", None)
+            # 热切后活动标记必须跟到新节点
+            try:
+                wn = getattr(self._start_worker, "node", None)
+                if wn:
+                    self.current_node = wn
+            except Exception:
+                pass
             try: self.set_icon_state("connected")
             except Exception: pass
             try:
                 self._refresh_table()
+                # 滚动到活动行并选中
+                key = eng.node_key(self.current_node) if self.current_node else ""
+                if key:
+                    for r in range(self.table.rowCount()):
+                        it = self.table.item(r, 0)
+                        if it and it.data(Qt.UserRole) == key:
+                            self.table.selectRow(r)
+                            self.table.scrollToItem(it)
+                            break
             except Exception:
                 pass
             try:
