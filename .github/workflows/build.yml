@@ -531,6 +531,23 @@ jobs:
           git push
         continue-on-error: true
 
+      
+      - name: Pack icons to assets.orb and remove plain icons
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, ".")
+          try:
+              import engine
+              engine.pack_icons_dir("icons", "assets.orb")
+              print("packed assets.orb")
+          except Exception as e:
+              print("pack failed", e)
+          PY
+          rm -rf icons
+          ls -la assets.orb || true
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
