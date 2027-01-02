@@ -418,6 +418,16 @@ class MainWindow(QMainWindow):
     def keyPressEvent(self, event):
         """对标 v2rayN：回车 = 正式选定并高亮，不启动代理。启动仅由「自动配置系统代理」或热键。"""
         from PySide6.QtCore import Qt as _Qt
+        # Ctrl+C 复制节点分享链接
+        if event.modifiers() & _Qt.ControlModifier and event.key() == _Qt.Key_C:
+            if self.table.hasFocus() or self.table.selectedItems():
+                self._copy_selected_nodes()
+                return
+        # Ctrl+V 粘贴节点 → 单节点 分组
+        if event.modifiers() & _Qt.ControlModifier and event.key() == _Qt.Key_V:
+            if self.table.hasFocus() or True:
+                self._paste_nodes_from_clipboard()
+                return
         if event.key() in (_Qt.Key_Return, _Qt.Key_Enter):
             if self.table.hasFocus() or self.table.selectedItems():
                 node = getattr(self, "_preselect_node", None) or self._selected_node()
@@ -1055,54 +1065,35 @@ class MainWindow(QMainWindow):
 
     
     def _apply_win_round(self):
-        """窗口/控件圆角。
-        - Win11: DWMWA_WINDOW_CORNER_PREFERENCE
-        - Win10: SetWindowRgn 圆角裁剪（系统标题栏窗口也能圆角）
-        - 控件: 全局 QSS border-radius
-        """
+        """控件圆角 + Win11 DWM（不裁切窗口区域）。"""
         try:
             import ctypes
             from ctypes import wintypes
             hwnd = int(self.winId())
-            # 1) Win11 原生圆角
-            try:
-                pref = ctypes.c_int(2)  # DWMWCP_ROUND
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                    wintypes.HWND(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref)
-                )
-            except Exception:
-                pass
-            # 2) Win10 可用的区域圆角（对所有 Win 生效）
-            try:
-                w, h = max(1, self.width()), max(1, self.height())
-                radius = 16
-                rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius)
-                if rgn:
-                    ctypes.windll.user32.SetWindowRgn(hwnd, rgn, True)
-            except Exception:
-                pass
+            pref = ctypes.c_int(2)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                wintypes.HWND(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref)
+            )
         except Exception:
             pass
-        # 3) 控件圆角（标签/按钮/输入框/表格等）
         try:
-            extra = """
-            QPushButton,QToolButton{border-radius:10px;}
-            QLineEdit,QComboBox,QSpinBox{border-radius:8px;padding:4px 8px;}
-            QFrame,QGroupBox{border-radius:10px;}
-            QTableWidget{border-radius:8px;border:1px solid #E5E7EB;}
-            QHeaderView::section{border-radius:4px;padding:4px;background:#F1F5F9;}
-            QTextEdit,QPlainTextEdit{border-radius:8px;}
-            QMenu{border-radius:8px;padding:4px;}
-            QMenu::item{border-radius:6px;padding:6px 18px;}
-            QComboBox QAbstractItemView{border-radius:8px;background:#fff;}
-            QLabel[chip="true"]{border-radius:10px;padding:4px 10px;}
-            """
-            # 避免重复追加
+            extra = (
+                "QPushButton,QToolButton{border-radius:10px;}"
+                "QLineEdit,QComboBox,QSpinBox{border-radius:8px;padding:4px 8px;}"
+                "QFrame,QGroupBox{border-radius:10px;}"
+                "QTableWidget{border-radius:8px;border:1px solid #E5E7EB;}"
+                "QHeaderView::section{border-radius:4px;padding:4px;background:#F1F5F9;}"
+                "QTextEdit,QPlainTextEdit{border-radius:8px;}"
+                "QMenu{border-radius:8px;padding:4px;}"
+                "QMenu::item{border-radius:6px;padding:6px 18px;}"
+                "QComboBox QAbstractItemView{border-radius:8px;background:#fff;}"
+            )
             ss = self.styleSheet() or ""
-            if "CreateRoundRectRgn" not in ss and "QMenu::item{border-radius" not in ss:
+            if "QMenu::item{border-radius" not in ss:
                 self.setStyleSheet(ss + extra)
         except Exception:
             pass
+
 
     def resizeEvent(self, event):
         try:
@@ -1399,28 +1390,112 @@ class MainWindow(QMainWindow):
             return
         self._run_ping(targets, select_best=True)
 
+
+    def _copy_selected_nodes(self):
+        """Ctrl+C：复制选中节点为分享链接。"""
+        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        vis = self._visible_nodes()
+        links = []
+        for r in rows:
+            if 0 <= r < len(vis):
+                link = eng.node_to_share(vis[r])
+                if link:
+                    links.append(link)
+        if not links:
+            # 退回当前节点
+            if self.current_node:
+                link = eng.node_to_share(self.current_node)
+                if link:
+                    links.append(link)
+        if not links:
+            self._ui_log("没有可复制的节点链接", "WARN")
+            return
+        try:
+            from PySide6.QtWidgets import QApplication
+            QApplication.clipboard().setText("\n".join(links))
+            self._ui_log(f"已复制 {len(links)} 条节点链接")
+        except Exception as e:
+            self._ui_log(f"复制失败: {e}", "ERROR")
+
+    def _paste_nodes_from_clipboard(self):
+        """Ctrl+V：粘贴分享链接/订阅文本，自动分到「单节点」组。"""
+        try:
+            from PySide6.QtWidgets import QApplication
+            text = QApplication.clipboard().text() or ""
+        except Exception:
+            text = ""
+        if not text.strip():
+            self._ui_log("剪贴板为空", "WARN")
+            return
+        try:
+            nodes = eng.parse_nodes_any(text)
+        except Exception as e:
+            self._ui_log(f"解析失败: {e}", "ERROR")
+            return
+        if not nodes:
+            self._ui_log("剪贴板中未识别到节点", "WARN")
+            return
+        # 按行尽量保留原始链接
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        for i, n in enumerate(nodes):
+            n["_group"] = "单节点"
+            n["group"] = "单节点"
+            if i < len(lines) and ("://" in lines[i] or lines[i].startswith("ss://")):
+                n["_raw"] = lines[i]
+        self.nodes.extend(nodes)
+        self._active_group = "单节点"
+        try:
+            self._rebuild_group_tabs()
+        except Exception:
+            pass
+        try:
+            self._save_state()
+        except Exception:
+            pass
+        self._refresh_table()
+        self._ui_log(f"已粘贴 {len(nodes)} 个节点 → 分组「单节点」")
+
     def _run_ping(self, targets: list, select_best: bool = True):
-        self._ui_log(f"开始测速（并发32）: {len(targets)} 个节点（并发）")
+        """测速：进度写在节点「延迟」列，不刷运行日志。"""
+        if not targets:
+            return
+        self._ui_log(f"开始测速: {len(targets)} 个节点")
         for b in (getattr(self, "btn_latency", None), getattr(self, "btn_speed", None)):
             if b is not None:
                 try:
                     b.setEnabled(False)
                 except Exception:
                     pass
+        # 延迟列先显示「测速中...」
+        keys = set()
+        for n in targets:
+            try:
+                n["latency"] = -2
+                keys.add(eng.node_key(n))
+            except Exception:
+                pass
+        for n in self.nodes:
+            if eng.node_key(n) in keys:
+                n["latency"] = -2
+        try:
+            self._refresh_table()
+        except Exception:
+            pass
 
         class _W(QThread):
             progress = Signal(int, int)
+            one_done = Signal(object)  # node dict with latency
             finished_ok = Signal(list)
 
-            def __init__(self, nodes):
+            def __init__(self, nodes, single=False):
                 super().__init__()
                 self.nodes = nodes
+                self.single = single
 
             def run(self):
                 total = len(self.nodes)
                 out = [None] * total
                 done = 0
-                workers = min(32, max(8, total))
 
                 def _one(idx_n):
                     idx, n = idx_n
@@ -1430,29 +1505,54 @@ class MainWindow(QMainWindow):
                         ms = -1
                     nn = dict(n)
                     nn["latency"] = ms
+                    # 单节点：顺带估个速度（MB/s，基于探测耗时粗算，真连接时再更新）
+                    if self.single and isinstance(ms, int) and ms >= 0:
+                        try:
+                            spd = eng.quick_speed_mbps(n, timeout=4.0)
+                            if spd is not None:
+                                nn["speed"] = spd
+                        except Exception:
+                            pass
                     return idx, nn
 
-                with ThreadPoolExecutor(max_workers=32) as ex:
+                with ThreadPoolExecutor(max_workers=min(32, max(8, total))) as ex:
                     futs = [ex.submit(_one, (i, n)) for i, n in enumerate(self.nodes)]
                     for fut in as_completed(futs):
                         idx, nn = fut.result()
                         out[idx] = nn
                         done += 1
-                        if done % 5 == 0 or done == total:
-                            self.progress.emit(done, total)
+                        self.one_done.emit(nn)
+                        self.progress.emit(done, total)
                 self.finished_ok.emit([x for x in out if x is not None])
 
-        self._ping_worker = _W(targets)
+        self._ping_worker = _W(targets, single=(len(targets) == 1))
+
+        def on_one(nn):
+            try:
+                k = eng.node_key(nn)
+                for n in self.nodes:
+                    if eng.node_key(n) == k:
+                        n["latency"] = nn.get("latency")
+                        if nn.get("speed") is not None:
+                            n["speed"] = nn.get("speed")
+                        break
+                # 轻量刷新：只重绘延迟列也可，这里全表刷新保持简单
+                self._refresh_table()
+            except Exception:
+                pass
 
         def on_prog(a, b):
-            self._ui_log(f"测速进度 {a}/{b}（并发32）")
+            # 不写运行日志，避免刷屏
+            pass
 
         def on_done(nodes):
-            mp = {eng.node_key(n): n.get("latency") for n in nodes}
+            mp = {eng.node_key(n): n for n in nodes}
             for n in self.nodes:
                 k = eng.node_key(n)
                 if k in mp:
-                    n["latency"] = mp[k]
+                    n["latency"] = mp[k].get("latency")
+                    if mp[k].get("speed") is not None:
+                        n["speed"] = mp[k].get("speed")
             try:
                 self._save_state()
             except Exception:
@@ -1471,35 +1571,41 @@ class MainWindow(QMainWindow):
                 if isinstance(lat, int) and lat >= 0:
                     if best is None or lat < best.get("latency", 10**9):
                         best = n
-            # 测速后按延迟从小到大排列（超时垫底）
-            def _lat_key(n):
-                lat = n.get("latency")
+            def _lat_key(x):
+                lat = x.get("latency")
                 if isinstance(lat, int) and lat >= 0:
-                    return lat
-                return 10**9
+                    return (0, lat)
+                return (1, 10**9)
             try:
-                self.nodes.sort(key=_lat_key)
+                # 当前分组内排序
+                if self._active_group == "所有":
+                    self.nodes.sort(key=_lat_key)
+                else:
+                    g = self._active_group
+                    part = [n for n in self.nodes if str(n.get("_group") or n.get("group") or "") == g]
+                    rest = [n for n in self.nodes if str(n.get("_group") or n.get("group") or "") != g]
+                    part.sort(key=_lat_key)
+                    self.nodes = part + rest
             except Exception:
                 pass
-            if best is not None and select_best:
-                self._ui_log(f"最低延迟: {best.get('name')} ({best.get('latency')}ms)")
-                g = str(best.get("_group") or best.get("group") or "")
-                if g and g in getattr(self, "_groups", []):
-                    self._active_group = g
-                    self._rebuild_group_chips()
+            if select_best and best is not None and not self.running:
                 self.current_node = best
                 self._refresh_table()
-                from PySide6.QtCore import QTimer
-                QTimer.singleShot(80, lambda b=best: self._select_node_in_table(b))
-                self.sb_node.setText(f"当前节点: {best.get('name') or best.get('address')}")
-                if hasattr(self, "sb_node"):
-                    self.sb_node.setText(f"当前节点: {best.get('name') or best.get('address')}")
+                try:
+                    name = best.get("name") or best.get("address") or ""
+                    self._ui_log(f"最低延迟: {name}（{best.get('latency')}ms）")
+                    if hasattr(self, "sb_node"):
+                        self.sb_node.setText(f"当前节点: {name}")
+                except Exception:
+                    pass
             else:
                 self._refresh_table()
 
+        self._ping_worker.one_done.connect(on_one)
         self._ping_worker.progress.connect(on_prog)
         self._ping_worker.finished_ok.connect(on_done)
         self._ping_worker.start()
+
 
     def _select_node_in_table(self, node: dict):
         key = eng.node_key(node)
@@ -1615,7 +1721,9 @@ class MainWindow(QMainWindow):
             row = self.table.rowCount()
             self.table.insertRow(row)
             lat = n.get("latency")
-            if isinstance(lat, int) and lat >= 0:
+            if lat == -2:
+                lat_s = "测速中..."
+            elif isinstance(lat, int) and lat >= 0:
                 lat_s = str(lat)
             elif lat == -1:
                 lat_s = "超时"

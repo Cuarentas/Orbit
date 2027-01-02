@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.28"
+APP_VERSION = "0.1.29"
 
 
 def list_available_cores():
@@ -845,6 +845,89 @@ def ping_node(node: dict, timeout: float = 3.0) -> int:
         return int((time.time() - t0) * 1000)
     except Exception:
         return -1
+
+
+
+def quick_speed_mbps(node: dict, timeout: float = 4.0):
+    """粗测下载速度 MB/s（不经代理，仅对直连可达节点有意义；失败返回 None）。"""
+    import time, urllib.request
+    # 无本地核心时无法测代理速度，返回 None；有需要可在运行中对 127.0.0.1:http 测
+    return None
+
+
+def node_to_share(node: dict) -> str:
+    """把节点还原为分享链接，便于 Ctrl+C。"""
+    if not isinstance(node, dict):
+        return ""
+    if node.get("_raw"):
+        return str(node.get("_raw"))
+    proto = str(node.get("protocol") or "").lower()
+    name = quote = __import__("urllib.parse").quote
+    try:
+        if proto == "vmess":
+            import json, base64
+            data = {
+                "v": "2",
+                "ps": node.get("name") or "",
+                "add": node.get("address") or "",
+                "port": str(node.get("port") or 443),
+                "id": node.get("uuid") or node.get("id") or "",
+                "aid": str(node.get("alterId") or 0),
+                "scy": node.get("security") or "auto",
+                "net": node.get("network") or "tcp",
+                "type": node.get("type") or "none",
+                "host": node.get("host") or "",
+                "path": node.get("path") or "",
+                "tls": node.get("tls") or "",
+                "sni": node.get("sni") or "",
+            }
+            raw = base64.b64encode(json.dumps(data, ensure_ascii=False).encode()).decode()
+            return "vmess://" + raw
+        if proto == "vless":
+            from urllib.parse import urlencode, quote as q
+            uid = node.get("uuid") or node.get("id") or ""
+            host = node.get("address") or ""
+            port = node.get("port") or 443
+            qs = {
+                "type": node.get("network") or "tcp",
+                "security": node.get("tls") or "none",
+                "path": node.get("path") or "",
+                "host": node.get("host") or "",
+                "sni": node.get("sni") or node.get("host") or "",
+                "fp": node.get("fp") or node.get("fingerprint") or "",
+                "flow": node.get("flow") or "",
+            }
+            if node.get("pbk"):
+                qs["pbk"] = node.get("pbk")
+            if node.get("sid"):
+                qs["sid"] = node.get("sid")
+            query = urlencode({k: v for k, v in qs.items() if v})
+            frag = q(node.get("name") or "")
+            return f"vless://{uid}@{host}:{port}?{query}#{frag}"
+        if proto in ("trojan",):
+            from urllib.parse import urlencode, quote as q
+            pwd = node.get("password") or node.get("uuid") or ""
+            host = node.get("address") or ""
+            port = node.get("port") or 443
+            qs = {"type": node.get("network") or "tcp", "security": "tls",
+                  "sni": node.get("sni") or node.get("host") or host,
+                  "path": node.get("path") or "", "host": node.get("host") or ""}
+            query = urlencode({k: v for k, v in qs.items() if v})
+            frag = q(node.get("name") or "")
+            return f"trojan://{pwd}@{host}:{port}?{query}#{frag}"
+        if proto in ("ss", "shadowsocks"):
+            import base64
+            method = node.get("method") or node.get("security") or "aes-256-gcm"
+            pwd = node.get("password") or ""
+            host = node.get("address") or ""
+            port = node.get("port") or 443
+            user = base64.b64encode(f"{method}:{pwd}".encode()).decode().rstrip("=")
+            from urllib.parse import quote as q
+            frag = q(node.get("name") or "")
+            return f"ss://{user}@{host}:{port}#{frag}"
+    except Exception:
+        return ""
+    return ""
 
 
 def parse_clash_yaml(text: str, group: str = "Clash"):
