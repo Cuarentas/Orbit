@@ -363,7 +363,7 @@ class ToggleSwitch(QCheckBox):
         super().__init__(parent)
         self.setText("")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(52, 26)
+        self.setFixedSize(34, 17)
 
     def paintEvent(self, event):
         from PySide6.QtGui import QPainter, QColor, QBrush, QPen
@@ -398,6 +398,29 @@ class ToggleSwitch(QCheckBox):
             self.toggled.emit(self.isChecked())
         super().mouseReleaseEvent(event)
 
+
+
+def _orbit_log_icon(kind: str):
+    from PySide6.QtGui import QPixmap, QPainter, QColor, QPen, QIcon
+    from PySide6.QtCore import Qt as _Qt
+    pm = QPixmap(18, 18)
+    pm.fill(_Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor("#4B5563"))
+    pen.setWidthF(1.4)
+    p.setPen(pen)
+    if kind == "copy":
+        p.drawRect(6, 3, 8, 10)
+        p.drawRect(3, 6, 8, 10)
+    else:
+        p.drawLine(4, 5, 14, 5)
+        p.drawRect(6, 5, 6, 9)
+        p.drawLine(7, 3, 11, 3)
+        p.drawLine(8, 7, 8, 12)
+        p.drawLine(10, 7, 10, 12)
+    p.end()
+    return QIcon(pm)
 
 class MainWindow(QMainWindow):
     """Orbit UI — 对标 v2rayN 布局（框架优先）"""
@@ -446,11 +469,10 @@ class MainWindow(QMainWindow):
                 self._paste_nodes_from_clipboard()
                 return
         if event.key() in (_Qt.Key_Return, _Qt.Key_Enter):
-            if self.table.hasFocus() or self.table.selectedItems():
-                node = getattr(self, "_preselect_node", None) or self._selected_node()
-                if node:
-                    self._confirm_select_node(node)
-                return
+            node = getattr(self, "_preselect_node", None) or self._selected_node()
+            if node:
+                self._confirm_select_node(node)
+            return
         if event.key() == _Qt.Key_Delete:
             try:
                 rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
@@ -476,8 +498,18 @@ class MainWindow(QMainWindow):
         if not node:
             return
         self.current_node = node
+        self._preselect_node = node
         try:
             self._refresh_table()
+        except Exception:
+            pass
+        try:
+            name = str(node.get("name") or node.get("address") or "")
+            self._ui_log(f"已正式选定节点: {name}")
+            if hasattr(self, "lab_node"):
+                self.lab_node.setText(f"当前节点: {name}")
+            elif hasattr(self, "sb_node"):
+                self.sb_node.setText(f"当前节点: {name}")
         except Exception:
             pass
         # 高亮并滚动到活动行
@@ -851,6 +883,7 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         self.table = QTableWidget(0, 12)
+        self.table.setColumnCount(14)
         self.table.setHorizontalHeaderLabels(
             ["#", "类型", "别名", "地址", "端口", "传输协议", "TLS", "订阅分组",
              "延迟(ms)", "速度(MB/s)", "今日上传", "今日下载", "总上传", "总下载"]
@@ -859,10 +892,13 @@ class MainWindow(QMainWindow):
         # 保证总上传/总下载列可见
         try:
             hdr = self.table.horizontalHeader()
-            hdr.setStretchLastSection(True)
-            widths = [40, 70, 160, 140, 55, 70, 55, 90, 70, 80, 80, 80, 80, 80]
+            hdr.setStretchLastSection(False)
+            from PySide6.QtWidgets import QHeaderView
+            hdr.setSectionResizeMode(QHeaderView.Interactive)
+            widths = [36, 64, 140, 110, 48, 60, 48, 72, 60, 68, 70, 70, 70, 70]
             for ci, w in enumerate(widths):
                 self.table.setColumnWidth(ci, w)
+            hdr.setMinimumSectionSize(36)
         except Exception:
             pass
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -920,20 +956,22 @@ class MainWindow(QMainWindow):
         self.ed_log_filter.textChanged.connect(lambda *_: self._apply_log_filter())
         # 对标 v2rayN：复制/清空用小图标
         btn_log_copy = QToolButton()
-        btn_log_copy.setText("📋")
+        btn_log_copy.setIcon(_orbit_log_icon("copy"))
+        btn_log_copy.setIconSize(QSize(16, 16))
         btn_log_copy.setToolTip("复制日志")
-        btn_log_copy.setFixedSize(28, 28)
+        btn_log_copy.setFixedSize(26, 26)
         btn_log_copy.setStyleSheet(
-            "QToolButton{border:none;border-radius:6px;background:transparent;font-size:14px;}"
+            "QToolButton{border:none;border-radius:6px;background:transparent;}"
             "QToolButton:hover{background:#F3F4F6;}"
         )
         btn_log_copy.clicked.connect(self._copy_log)
         btn_log_clear = QToolButton()
-        btn_log_clear.setText("🗑")
+        btn_log_clear.setIcon(_orbit_log_icon("trash"))
+        btn_log_clear.setIconSize(QSize(16, 16))
         btn_log_clear.setToolTip("清空日志")
-        btn_log_clear.setFixedSize(28, 28)
+        btn_log_clear.setFixedSize(26, 26)
         btn_log_clear.setStyleSheet(
-            "QToolButton{border:none;border-radius:6px;background:transparent;font-size:14px;}"
+            "QToolButton{border:none;border-radius:6px;background:transparent;}"
             "QToolButton:hover{background:#F3F4F6;}"
         )
         btn_log_clear.clicked.connect(self._clear_log)
@@ -3194,13 +3232,37 @@ def _ensure_single_instance() -> bool:
     try:
         import ctypes
         kernel32 = ctypes.windll.kernel32
-        handle = kernel32.CreateMutexW(None, False, "Global\\OrbitProxySingleInstance_v035")
+        handle = kernel32.CreateMutexW(None, False, "Global\\OrbitProxySingleInstance_v040")
         err = kernel32.GetLastError()
+        import sys as _sys, time as _time
+        resume = "--resume-tun" in getattr(_sys, "argv", [])
+        if err == 183 and resume:
+            # 提权重启：等待旧进程释放互斥
+            for _ in range(30):
+                try:
+                    kernel32.CloseHandle(handle)
+                except Exception:
+                    pass
+                _time.sleep(0.1)
+                handle = kernel32.CreateMutexW(None, False, "Global\\OrbitProxySingleInstance_v040")
+                err = kernel32.GetLastError()
+                if err != 183:
+                    break
         # ERROR_ALREADY_EXISTS = 183
-        if err == 183:
+        if err == 183 and not resume:
             try:
                 from PySide6.QtWidgets import QMessageBox
-                QMessageBox.information(None, "Orbit", "Orbit 已在运行，不能重复打开。")
+                box = QMessageBox(None)
+                box.setWindowTitle("Orbit")
+                box.setText("Orbit 已在运行，不能重复打开。")
+                box.setStandardButtons(QMessageBox.Ok)
+                try:
+                    box.button(QMessageBox.Ok).setText("确定")
+                except Exception:
+                    pass
+                box.exec()
+            except Exception:
+                pass
             except Exception:
                 pass
             # 尝试激活已有窗口
