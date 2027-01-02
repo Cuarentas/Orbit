@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.35"
+APP_VERSION = "0.1.36"
 
 
 def list_available_cores():
@@ -1209,7 +1209,7 @@ def build_singbox_config(node: dict, socks_port: int = 10808, http_port: int = 1
         cfg["inbounds"].insert(0, {
             "type": "tun",
             "tag": "tun-in",
-            "interface_name": "orbit-tun",
+            "interface_name": "ORBIT",
             "inet4_address": "172.19.0.1/30",
             "mtu": 9000,
             "auto_route": True,
@@ -1291,9 +1291,11 @@ def build_mihomo_config(node: dict, socks_port: int = 10808, http_port: int = 10
         cfg["tun"] = {
             "enable": True,
             "stack": "system",
+            "device": "ORBIT",
             "auto-route": True,
             "auto-detect-interface": True,
             "dns-hijack": ["any:53"],
+            "strict-route": False,
         }
         cfg["dns"] = {
             "enable": True,

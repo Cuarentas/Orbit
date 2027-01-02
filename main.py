@@ -1265,6 +1265,24 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
 
+    def _enable_elevated_drag_drop(self):
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            shell32 = ctypes.windll.shell32
+            hwnd = int(self.winId())
+            WM_DROPFILES = 0x0233
+            try:
+                user32.ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES, 1, None)
+            except Exception:
+                try:
+                    user32.ChangeWindowMessageFilter(WM_DROPFILES, 1)
+                except Exception:
+                    pass
+            shell32.DragAcceptFiles(hwnd, True)
+        except Exception:
+            pass
+
     def eventFilter(self, obj, event):
         try:
             from PySide6.QtCore import QEvent
@@ -1378,7 +1396,25 @@ class MainWindow(QMainWindow):
             color, lv = "#DC2626", "ERROR"
         elif lv in ("WARN", "WARNING") or "警告" in msg or "未解析" in msg:
             color, lv = "#D97706", "WARN"
-        self.log.append(f'<span style="color:{color}">[{ts}] {msg}</span>')
+        html = f'<span style="color:{color}">[{ts}] {msg}</span>'
+        if not hasattr(self, "_log_lines"):
+            self._log_lines = []
+        self._log_lines.append((lv, html))
+        # 超过 2000 条截断
+        if len(self._log_lines) > 2000:
+            self._log_lines = self._log_lines[-1500:]
+        kw = ""
+        try:
+            kw = (self.ed_log_filter.text() or "").strip().lower()
+        except Exception:
+            pass
+        if not kw or kw in msg.lower() or kw in lv.lower():
+            self.log.append(html)
+        try:
+            if getattr(self, "chk_log_autoscroll", None) is None or self.chk_log_autoscroll.isChecked():
+                self.log.moveCursor(QTextCursor.End)
+        except Exception:
+            pass
         try:
             eng.write_log(msg, lv)
         except Exception:
@@ -1905,6 +1941,17 @@ class MainWindow(QMainWindow):
                 self._fmt_traffic(n.get("down_total") or n.get("download_total")),
             ]
             is_active = self._is_active_node(n)
+            is_running = bool(self.running and is_active)
+            # 回车选定：橙星+浅蓝；运行中：红星+深蓝
+            if is_running:
+                name_color = QColor("#EF4444")
+                bg, fg = QColor("#1E40AF"), QColor("#F8FAFC")
+            elif is_active:
+                name_color = QColor("#EA580C")
+                bg, fg = QColor("#BFDBFE"), QColor("#1E3A8A")
+            else:
+                name_color = None
+                bg, fg = None, None
             for col, v in enumerate(vals):
                 item = QTableWidgetItem(str(v))
                 item.setData(Qt.UserRole, eng.node_key(n))
@@ -1912,18 +1959,13 @@ class MainWindow(QMainWindow):
                     item.setToolTip(str(n.get("address") or ""))
                 if col == 7:
                     item.setToolTip(g or "")
-                if is_active:
-                    # 未开代理：浅蓝；已开代理：深蓝（对标 v2rayN）
-                    if self.running:
-                        bg, fg = QColor("#2563EB"), QColor("#FFFFFF")
-                    else:
-                        bg, fg = QColor("#BFDBFE"), QColor("#1E3A8A")
-                    item.setData(Qt.BackgroundRole, bg)
+                if is_active and bg is not None:
                     item.setBackground(bg)
-                    item.setData(Qt.ForegroundRole, fg)
                     item.setForeground(fg)
                     if col == 2:
                         f = item.font(); f.setBold(True); item.setFont(f)
+                        if name_color is not None:
+                            item.setForeground(name_color)
                 if col == 0:
                     item.setData(Qt.DisplayRole, str(shown + 1))
                     item.setData(Qt.UserRole + 1, shown + 1)
@@ -3108,6 +3150,10 @@ def main():
         atexit.register(lambda: eng.set_windows_proxy(False, 10808, 10809))
         win = MainWindow()
         win.show()
+        try:
+            win._enable_elevated_drag_drop()
+        except Exception:
+            pass
         if False:  # boot.log 已取消
             try:
                 boot.write_text("MainWindow shown\n", encoding="utf-8")
