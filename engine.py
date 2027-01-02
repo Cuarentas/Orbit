@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.42"
+APP_VERSION = "0.1.43"
 
 
 def list_available_cores():

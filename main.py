@@ -474,14 +474,24 @@ class MainWindow(QMainWindow):
         """正式选定：记录当前节点、刷新「★」标记、更新底栏，不启动核心。"""
         if not node:
             return
-        self.current_node = node
-        self._preselect_node = node
+        # 用列表中的完整节点，避免热切/副本丢字段导致空白行
+        full = node
+        try:
+            key = eng.node_key(node)
+            for n in (self.nodes or []):
+                if eng.node_key(n) == key:
+                    full = n
+                    break
+        except Exception:
+            pass
+        self.current_node = full
+        self._preselect_node = full
         try:
             self._refresh_table()
         except Exception:
             pass
         try:
-            name = str(node.get("name") or node.get("address") or "")
+            name = str(full.get("name") or full.get("address") or "")
             self._ui_log(f"已正式选定节点: {name}")
             if hasattr(self, "lab_node"):
                 self.lab_node.setText(f"当前节点: {name}")
@@ -873,7 +883,7 @@ class MainWindow(QMainWindow):
             hdr.setSectionResizeMode(QHeaderView.Interactive)
             # 总下载列吸收剩余宽度，消除右侧空白条
             hdr.setStretchLastSection(True)
-            widths = [34, 58, 130, 100, 46, 56, 46, 68, 58, 72, 68, 68, 68, 68]
+            widths = [34, 58, 130, 100, 46, 56, 46, 68, 58, 88, 68, 68, 68, 68]
             for ci, w in enumerate(widths):
                 self.table.setColumnWidth(ci, w)
             hdr.setMinimumSectionSize(36)
@@ -929,7 +939,9 @@ class MainWindow(QMainWindow):
         self.ed_log_filter.setFixedHeight(28)
         self.ed_log_filter.setFixedWidth(220)  # 与上方过滤器同量级，不对整行拉伸
         self.ed_log_filter.setStyleSheet(
-            "QLineEdit{border:1px solid #E5E7EB;border-radius:8px;padding:2px 10px;background:#fff;}"
+            "QLineEdit{padding:6px 12px;border:1px solid #D1D5DB;border-radius:16px;"
+            "background:white;min-height:18px;}"
+            "QLineEdit:focus{border:1px solid #93C5FD;}"
         )
         self.ed_log_filter.textChanged.connect(lambda *_: self._apply_log_filter())
         # 对标 v2rayN：复制/清空用小图标
@@ -961,6 +973,10 @@ class MainWindow(QMainWindow):
         lab_as.setStyleSheet("color:#6B7280;font-size:12px;")
         self.chk_log_autoscroll = ToggleSwitch()
         self.chk_log_autoscroll.setChecked(True)
+        try:
+            self._setup_log_timers()
+        except Exception:
+            pass
         _bar.addWidget(self.ed_log_filter, 0)
         _bar.addWidget(btn_log_copy, 0)
         _bar.addWidget(btn_log_clear, 0)
@@ -1472,6 +1488,56 @@ class MainWindow(QMainWindow):
             event.accept()
 
     # ───────── 日志 ─────────
+    def _log_scroll_end(self):
+        """自动滚动到末尾（真正滚到底）。"""
+        try:
+            sb = self.log.verticalScrollBar()
+            sb.setValue(sb.maximum())
+            # 再异步一次，避免 append 后高度未更新
+            QTimer.singleShot(0, lambda: sb.setValue(sb.maximum()))
+        except Exception:
+            pass
+
+    def _setup_log_timers(self):
+        """自动刷新：定时把核心日志 tail 进运行日志。"""
+        if getattr(self, "_log_timer", None):
+            return
+        self._log_timer = QTimer(self)
+        self._log_timer.setInterval(1000)
+        self._log_timer.timeout.connect(self._on_log_timer)
+        self._log_timer.start()
+        self._core_log_pos = 0
+
+    def _on_log_timer(self):
+        try:
+            if not getattr(self, "chk_log_autorefresh", None) or not self.chk_log_autorefresh.isChecked():
+                return
+            # tail logs/core.log 或 app log
+            base = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+            log_path = base / "logs" / "core.log"
+            if not log_path.exists():
+                log_path = base / "logs" / "app.log"
+            if not log_path.exists():
+                return
+            size = log_path.stat().st_size
+            pos = int(getattr(self, "_core_log_pos", 0) or 0)
+            if size < pos:
+                pos = 0
+            if size == pos:
+                return
+            with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
+                f.seek(pos)
+                chunk = f.read()
+                self._core_log_pos = f.tell()
+            for line in chunk.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                # 不重复刷 UI 已有的短提示
+                self._ui_log(line[:300], "INFO")
+        except Exception:
+            pass
+
     def _ui_log(self, msg: str, level: str = "INFO"):
         from datetime import datetime
         ts = datetime.now().strftime("%H:%M:%S")
@@ -1497,7 +1563,7 @@ class MainWindow(QMainWindow):
             self.log.append(html)
         try:
             if getattr(self, "chk_log_autoscroll", None) is None or self.chk_log_autoscroll.isChecked():
-                self.log.moveCursor(QTextCursor.End)
+                self._log_scroll_end()
         except Exception:
             pass
         try:
@@ -1990,9 +2056,10 @@ class MainWindow(QMainWindow):
             pass
 
     def _purge_empty_nodes(self):
+        # 必须有地址，避免出现仅「★ 名称」的空白行
         self.nodes = [
             n for n in (self.nodes or [])
-            if isinstance(n, dict) and (str(n.get("address") or "").strip() or str(n.get("name") or "").strip())
+            if isinstance(n, dict) and str(n.get("address") or "").strip()
         ]
 
     def _refresh_table(self, filter_kw: str = None):
@@ -2008,7 +2075,7 @@ class MainWindow(QMainWindow):
         for n in self.nodes:
             if not isinstance(n, dict):
                 continue
-            if not str(n.get("address") or "").strip() and not str(n.get("name") or "").strip():
+            if not str(n.get("address") or "").strip():
                 continue
             g = str(n.get("_group") or n.get("group") or "")
             if getattr(self, "_active_group", "所有") != "所有" and g != self._active_group:
@@ -2076,8 +2143,12 @@ class MainWindow(QMainWindow):
                 if col == 8:
                     if isinstance(lat, int) and lat >= 0:
                         item.setData(Qt.UserRole + 1, lat)
-                        if lat < 200:
-                            item.setForeground(QColor("#16A34A"))
+                        if lat < 500:
+                            item.setForeground(QColor("#16A34A"))  # <500ms 绿色
+                        elif lat < 1000:
+                            item.setForeground(QColor("#D97706"))
+                        else:
+                            item.setForeground(QColor("#DC2626"))
                     else:
                         item.setData(Qt.UserRole + 1, 10**9)
                         if lat == -1:
@@ -3109,7 +3180,14 @@ class MainWindow(QMainWindow):
             try:
                 wn = getattr(self._start_worker, "node", None)
                 if wn:
-                    self.current_node = wn
+                    key = eng.node_key(wn)
+                    full = wn
+                    for n in (self.nodes or []):
+                        if eng.node_key(n) == key:
+                            full = n
+                            break
+                    self.current_node = full
+                    self._preselect_node = full
             except Exception:
                 pass
             try:
