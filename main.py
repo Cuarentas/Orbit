@@ -83,7 +83,7 @@ class StartWorker(QThread):
             except Exception:
                 pass
             import time as _t
-            _t.sleep(0.15)
+            _t.sleep(0.05)
             key, exe = eng.pick_core_for_node(self.node)
             # TUN 优先 mihomo / sing-box（Xray Win 下 TUN 支持弱）
             if self.tun:
@@ -614,8 +614,8 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_table(), 1)
         root.addWidget(self._build_footer())
 
-        self.resize(980, 720)
-        self.setMinimumSize(880, 600)
+        self.resize(1120, 780)
+        self.setMinimumSize(1000, 680)
         self.setStyleSheet("QMainWindow{background:#F3F4F6;}""QPushButton{border-radius:8px;}""QLineEdit{border-radius:14px;}""QComboBox{border-radius:6px;}")
 
         # 启动/停止不在顶栏占位，走菜单与托盘（对标 v2rayN）
@@ -639,6 +639,7 @@ class MainWindow(QMainWindow):
 
         m_cfg = mb.addMenu("☰  配置项")
         m_cfg.addAction("从剪贴板导入分享链接\tCtrl+V", self._on_paste_import)
+        m_cfg.addAction("导入本地文件…\tCtrl+O", self._on_import_local)
         m_cfg.addAction("扫描屏幕上的二维码\tCtrl+S", lambda: self._ui_log("扫码功能后续接入", "WARN"))
         m_cfg.addAction("扫描图片中的二维码", lambda: self._ui_log("扫码功能后续接入", "WARN"))
         m_cfg.addSeparator()
@@ -891,16 +892,47 @@ class MainWindow(QMainWindow):
         self._sort_asc = True
         self.table.doubleClicked.connect(self._on_node_dblclick)
         self.table.clicked.connect(self._on_node_clicked)
+        log_panel = QWidget()
+        _lp = QVBoxLayout(log_panel)
+        _lp.setContentsMargins(0, 0, 0, 0)
+        _lp.setSpacing(2)
+        _bar = QHBoxLayout()
+        _bar.setContentsMargins(8, 4, 8, 2)
+        _bar.setSpacing(8)
+        self.ed_log_filter = QLineEdit()
+        self.ed_log_filter.setPlaceholderText("过滤器（支持关键词）")
+        self.ed_log_filter.setClearButtonEnabled(True)
+        self.ed_log_filter.setFixedHeight(28)
+        self.ed_log_filter.setStyleSheet("QLineEdit{border:1px solid #E5E7EB;border-radius:8px;padding:2px 10px;background:#fff;}")
+        self.ed_log_filter.textChanged.connect(lambda *_: self._apply_log_filter())
+        btn_log_copy = QToolButton(); btn_log_copy.setText("复制"); btn_log_copy.setToolTip("复制日志")
+        btn_log_copy.setStyleSheet("QToolButton{border:1px solid #E5E7EB;border-radius:8px;padding:4px 10px;background:#fff;}")
+        btn_log_copy.clicked.connect(self._copy_log)
+        btn_log_clear = QToolButton(); btn_log_clear.setText("清空"); btn_log_clear.setToolTip("清空日志")
+        btn_log_clear.setStyleSheet("QToolButton{border:1px solid #E5E7EB;border-radius:8px;padding:4px 10px;background:#fff;}")
+        btn_log_clear.clicked.connect(self._clear_log)
+        lab_as = QLabel("自动滚动")
+        lab_as.setStyleSheet("color:#6B7280;font-size:12px;")
+        self.chk_log_autoscroll = ToggleSwitch()
+        self.chk_log_autoscroll.setChecked(True)
+        _bar.addWidget(self.ed_log_filter, 1)
+        _bar.addWidget(btn_log_copy)
+        _bar.addWidget(btn_log_clear)
+        _bar.addWidget(lab_as)
+        _bar.addWidget(self.chk_log_autoscroll)
+        _lp.addLayout(_bar)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMinimumHeight(48)
+        self.log.setMinimumHeight(100)
         self.log.setStyleSheet(
             "QTextEdit{font-family:Consolas,'Microsoft YaHei UI';font-size:12px;"
             "background:#FAFAFA;border:none;border-top:1px solid #E5E7EB;}"
         )
+        _lp.addWidget(self.log, 1)
+        self._log_lines = []
         split = QSplitter(Qt.Vertical)
         split.addWidget(self.table)
-        split.addWidget(self.log)
+        split.addWidget(log_panel)
         split.setStretchFactor(0, 5)
         split.setStretchFactor(1, 1)
         split.setSizes([480, 100])
@@ -1888,21 +1920,21 @@ class MainWindow(QMainWindow):
             pass
         kw = (filter_kw if filter_kw is not None else self.ed_search.text()).strip().lower()
         self.table.setSortingEnabled(False)
-        self.table.clearContents()
-        self.table.setRowCount(0)
-        shown = 0
+        self.table.blockSignals(True)
+        # 先收集完整行，再一次性写入，避免热切时出现半空行
+        rows = []
         for n in self.nodes:
             if not isinstance(n, dict):
                 continue
             if not str(n.get("address") or "").strip() and not str(n.get("name") or "").strip():
                 continue
             g = str(n.get("_group") or n.get("group") or "")
-            if self._active_group != "所有" and g != self._active_group:
+            if getattr(self, "_active_group", "所有") != "所有" and g != self._active_group:
                 continue
             blob = " ".join([
                 str(n.get("protocol") or ""),
                 str(n.get("name") or ""),
-                self._mid_ellipsis(str(n.get("address") or ""), 36),
+                str(n.get("address") or ""),
                 g,
             ]).lower()
             if kw and kw not in blob:
@@ -1910,8 +1942,6 @@ class MainWindow(QMainWindow):
                 alias = {"tr": "trojan", "vl": "vless", "vm": "vmess", "ss": "shadowsocks"}
                 if alias.get(kw) != proto and kw != proto:
                     continue
-            row = self.table.rowCount()
-            self.table.insertRow(row)
             lat = n.get("latency")
             if lat == -2:
                 lat_s = "测速中..."
@@ -1921,17 +1951,18 @@ class MainWindow(QMainWindow):
                 lat_s = "超时"
             else:
                 lat_s = "-"
-            tls = str(n.get("tls") or n.get("security") or "")
-            if not tls and str(n.get("protocol") or "").lower() in ("vless", "trojan", "vmess"):
-                tls = "-"
+            tls = str(n.get("tls") or n.get("security") or "") or "-"
+            is_active = self._is_active_node(n)
+            is_running = bool(self.running and is_active)
+            star = "★ " if is_active else ""
             vals = [
-                "",  # 稍后按显示顺序重编号
+                "",  # 序号稍后写
                 str(n.get("protocol") or "").upper(),
-                (("★ " if self._is_active_node(n) else "") + str(n.get("name") or "")),
+                star + str(n.get("name") or ""),
                 self._mid_ellipsis(str(n.get("address") or ""), 36),
                 str(n.get("port") or ""),
                 str(n.get("network") or n.get("transport") or "-"),
-                tls or "-",
+                tls,
                 self._mid_ellipsis(g or "-", 16),
                 lat_s,
                 (f'{n.get("speed")} MB/s' if n.get("speed") not in (None, "", "-") else "-"),
@@ -1940,9 +1971,11 @@ class MainWindow(QMainWindow):
                 self._fmt_traffic(n.get("up_total") or n.get("upload_total")),
                 self._fmt_traffic(n.get("down_total") or n.get("download_total")),
             ]
-            is_active = self._is_active_node(n)
-            is_running = bool(self.running and is_active)
-            # 回车选定：橙星+浅蓝；运行中：红星+深蓝
+            rows.append((n, vals, is_active, is_running, lat, g))
+
+        self.table.clearContents()
+        self.table.setRowCount(len(rows))
+        for row, (n, vals, is_active, is_running, lat, g) in enumerate(rows):
             if is_running:
                 name_color = QColor("#EF4444")
                 bg, fg = QColor("#1E40AF"), QColor("#F8FAFC")
@@ -1950,53 +1983,39 @@ class MainWindow(QMainWindow):
                 name_color = QColor("#EA580C")
                 bg, fg = QColor("#BFDBFE"), QColor("#1E3A8A")
             else:
-                name_color = None
-                bg, fg = None, None
+                name_color = bg = fg = None
             for col, v in enumerate(vals):
-                item = QTableWidgetItem(str(v))
+                item = QTableWidgetItem(str(v) if col != 0 else str(row + 1))
                 item.setData(Qt.UserRole, eng.node_key(n))
                 if col == 3:
                     item.setToolTip(str(n.get("address") or ""))
                 if col == 7:
                     item.setToolTip(g or "")
-                if is_active and bg is not None:
-                    item.setBackground(bg)
-                    item.setForeground(fg)
-                    if col == 2:
-                        f = item.font(); f.setBold(True); item.setFont(f)
-                        if name_color is not None:
-                            item.setForeground(name_color)
-                if col == 0:
-                    item.setData(Qt.DisplayRole, str(shown + 1))
-                    item.setData(Qt.UserRole + 1, shown + 1)
-                elif col == 4:
-                    try:
-                        port_v = int(n.get("port") or 0)
-                    except Exception:
-                        port_v = 0
-                    item.setData(Qt.DisplayRole, str(n.get("port") or ""))
-                    item.setData(Qt.UserRole + 1, port_v)
-                elif col == 8:
-                    # DisplayRole 显示文案；UserRole+1 存排序值（避免界面出现 1000000000）
+                if col == 8:
                     if isinstance(lat, int) and lat >= 0:
-                        item.setData(Qt.DisplayRole, str(lat))
                         item.setData(Qt.UserRole + 1, lat)
                         if lat < 200:
                             item.setForeground(QColor("#16A34A"))
                     else:
-                        item.setData(Qt.DisplayRole, "超时" if lat == -1 else "-")
                         item.setData(Qt.UserRole + 1, 10**9)
                         if lat == -1:
                             item.setForeground(QColor("#DC2626"))
+                if is_active and bg is not None:
+                    item.setBackground(bg)
+                    item.setForeground(fg if col != 2 else (name_color or fg))
+                    if col == 2:
+                        f = item.font(); f.setBold(True); item.setFont(f)
                 self.table.setItem(row, col, item)
-            shown += 1
-        self._renumber_rows()
+        self.table.blockSignals(False)
         try:
-            self.table.horizontalHeader().sortIndicatorChanged.disconnect()
+            self.sb_count.setText(f"节点: {len(self.nodes)}（显示 {len(rows)}）")
         except Exception:
             pass
-        self.table.horizontalHeader().sortIndicatorChanged.connect(lambda *_: self._renumber_rows())
-        self.sb_count.setText(f"节点: {len(self.nodes)}（显示 {shown}）")
+        try:
+            self._scroll_to_current()
+        except Exception:
+            pass
+
 
     def _renumber_rows(self):
         """排序后序号始终按当前可见顺序 1..n"""
@@ -2691,20 +2710,16 @@ class MainWindow(QMainWindow):
                     self.chk_tun.blockSignals(False)
                     return
                 self.current_node = node
-                from PySide6.QtWidgets import QMessageBox
-                ret = QMessageBox.question(
-                    self, "TUN",
-                    "TUN 会修改系统路由，失败时可能影响其它代理软件。\n"
-                    "建议仅在管理员下使用，并确保 core 中有 mihomo。\n\n确定开启？",
-                    QMessageBox.Yes | QMessageBox.No,
-                    QMessageBox.No,
-                )
-                if ret != QMessageBox.Yes:
-                    self.chk_tun.blockSignals(True)
-                    self.chk_tun.setChecked(False)
-                    self.chk_tun.blockSignals(False)
-                    return
+                                # TUN 需要管理员：未提权则自动重启提权
+                try:
+                    if not eng.is_admin():
+                        self._ui_log("TUN 需要管理员权限，正在提权重启…", "WARN")
+                        eng.ensure_admin()
+                        return
+                except Exception as e:
+                    self._ui_log(f"提权检查失败: {e}", "WARN")
                 self._ui_log("正在开启 TUN…")
+
                 try:
                     eng.set_windows_proxy(False, self.socks_port, self.http_port)
                 except Exception:
@@ -2751,16 +2766,60 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
+    def _prepare_ports(self):
+        """热切时尽量快：先杀本进程，端口仍占用才全杀。"""
+        import time as _t
+        try:
+            if self.proxy_proc is not None:
+                try:
+                    self.proxy_proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    self.proxy_proc.kill()
+                except Exception:
+                    pass
+                self.proxy_proc = None
+        except Exception:
+            pass
+        _t.sleep(0.05)
+        # 检测 10808/20808
+        busy = False
+        try:
+            import socket
+            for port in (10808, 10809, 20808, 20809):
+                s = socket.socket(); s.settimeout(0.2)
+                try:
+                    if s.connect_ex(("127.0.0.1", port)) == 0:
+                        busy = True
+                except Exception:
+                    pass
+                finally:
+                    try: s.close()
+                    except Exception: pass
+        except Exception:
+            busy = True
+        if busy:
+            try:
+                eng.kill_all_cores()
+            except Exception:
+                pass
+            _t.sleep(0.12)
+
     def _on_start(self):
         node = self.current_node or getattr(self, "_preselect_node", None) or self._selected_node()
         if self.running:
             # 热切（对标 Mobility）：只停核心，不清除系统代理，不回切 10808
             self._ui_log("热切节点：重启核心…")
             try:
+                self._prepare_ports()
+            except Exception:
+                pass
+            try:
                 if getattr(self, "proxy_proc", None) and self.proxy_proc.poll() is None:
                     self.proxy_proc.terminate()
                     try:
-                        self.proxy_proc.wait(timeout=1.2)
+                        self.proxy_proc.wait(timeout=0.8)
                     except Exception:
                         try: self.proxy_proc.kill()
                         except Exception: pass
@@ -3178,8 +3237,6 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        eng.ensure_admin()
-    except Exception:
-        pass
+    # 默认不提权（否则管理员窗口无法接收资源管理器拖入）
+    # TUN 开启时再按需提权
     sys.exit(main())
