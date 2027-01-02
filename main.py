@@ -357,39 +357,38 @@ def _make_tool_icon(kind: str, size: int = 16, color="#3B82F6") -> QIcon:
 
 
 class ToggleSwitch(QCheckBox):
-    """圆角轨道 + 圆形滑块：开=蓝，关=灰（对标截图）"""
+    """对标 v2rayN：短粗圆角开关，开=绿，关=灰"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setText("")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(34, 17)
+        self.setFixedSize(40, 22)
+
+    def sizeHint(self):
+        return QSize(40, 22)
 
     def paintEvent(self, event):
         from PySide6.QtGui import QPainter, QColor, QBrush, QPen
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        # track
         if self.isChecked():
-            track = QColor("#93C5FD")
-            knob = QColor("#3B82F6")
+            track = QColor("#22C55E")  # v2rayN 绿
+            knob = QColor("#FFFFFF")
         else:
-            track = QColor("#E5E7EB")
+            track = QColor("#D1D5DB")
             knob = QColor("#FFFFFF")
         p.setPen(Qt.NoPen)
         p.setBrush(QBrush(track))
-        p.drawRoundedRect(0, 2, w, h - 4, (h - 4) // 2, (h - 4) // 2)
-        # knob
+        radius = h / 2
+        p.drawRoundedRect(0, 0, w, h, radius, radius)
         margin = 2
-        r = h - 4
-        if self.isChecked():
-            x = w - r - margin
-        else:
-            x = margin
+        r = h - margin * 2
+        x = (w - r - margin) if self.isChecked() else margin
         p.setBrush(QBrush(knob))
-        p.setPen(QPen(QColor("#D1D5DB"), 1))
-        p.drawEllipse(x, margin + 1, r, r)
+        p.setPen(QPen(QColor("#E5E7EB"), 1))
+        p.drawEllipse(int(x), int(margin), int(r), int(r))
         p.end()
 
     def mouseReleaseEvent(self, event):
@@ -399,28 +398,6 @@ class ToggleSwitch(QCheckBox):
         super().mouseReleaseEvent(event)
 
 
-
-def _orbit_log_icon(kind: str):
-    from PySide6.QtGui import QPixmap, QPainter, QColor, QPen, QIcon
-    from PySide6.QtCore import Qt as _Qt
-    pm = QPixmap(18, 18)
-    pm.fill(_Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    pen = QPen(QColor("#4B5563"))
-    pen.setWidthF(1.4)
-    p.setPen(pen)
-    if kind == "copy":
-        p.drawRect(6, 3, 8, 10)
-        p.drawRect(3, 6, 8, 10)
-    else:
-        p.drawLine(4, 5, 14, 5)
-        p.drawRect(6, 5, 6, 9)
-        p.drawLine(7, 3, 11, 3)
-        p.drawLine(8, 7, 8, 12)
-        p.drawLine(10, 7, 10, 12)
-    p.end()
-    return QIcon(pm)
 
 class MainWindow(QMainWindow):
     """Orbit UI — 对标 v2rayN 布局（框架优先）"""
@@ -646,8 +623,8 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_table(), 1)
         root.addWidget(self._build_footer())
 
-        self.resize(1120, 780)
-        self.setMinimumSize(1000, 680)
+        self.resize(1360, 820)
+        self.setMinimumSize(1200, 720)
         self.setStyleSheet("QMainWindow{background:#F3F4F6;}""QPushButton{border-radius:8px;}""QLineEdit{border-radius:14px;}""QComboBox{border-radius:6px;}")
 
         # 启动/停止不在顶栏占位，走菜单与托盘（对标 v2rayN）
@@ -956,22 +933,22 @@ class MainWindow(QMainWindow):
         self.ed_log_filter.textChanged.connect(lambda *_: self._apply_log_filter())
         # 对标 v2rayN：复制/清空用小图标
         btn_log_copy = QToolButton()
-        btn_log_copy.setIcon(_orbit_log_icon("copy"))
-        btn_log_copy.setIconSize(QSize(16, 16))
+        btn_log_copy.setText("复制")
         btn_log_copy.setToolTip("复制日志")
-        btn_log_copy.setFixedSize(26, 26)
+        btn_log_copy.setFixedHeight(26)
         btn_log_copy.setStyleSheet(
-            "QToolButton{border:none;border-radius:6px;background:transparent;}"
+            "QToolButton{border:1px solid #E5E7EB;border-radius:6px;padding:2px 10px;"
+            "background:#fff;color:#374151;font-size:12px;}"
             "QToolButton:hover{background:#F3F4F6;}"
         )
         btn_log_copy.clicked.connect(self._copy_log)
         btn_log_clear = QToolButton()
-        btn_log_clear.setIcon(_orbit_log_icon("trash"))
-        btn_log_clear.setIconSize(QSize(16, 16))
+        btn_log_clear.setText("清空")
         btn_log_clear.setToolTip("清空日志")
-        btn_log_clear.setFixedSize(26, 26)
+        btn_log_clear.setFixedHeight(26)
         btn_log_clear.setStyleSheet(
-            "QToolButton{border:none;border-radius:6px;background:transparent;}"
+            "QToolButton{border:1px solid #E5E7EB;border-radius:6px;padding:2px 10px;"
+            "background:#fff;color:#374151;font-size:12px;}"
             "QToolButton:hover{background:#F3F4F6;}"
         )
         btn_log_clear.clicked.connect(self._clear_log)
@@ -1759,6 +1736,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+        outer = self
         class _W(QThread):
             progress = Signal(int, int)
             one_done = Signal(object)  # node dict with latency
@@ -1782,10 +1760,15 @@ class MainWindow(QMainWindow):
                         ms = -1
                     nn = dict(n)
                     nn["latency"] = ms
-                    # 单节点：顺带估个速度（MB/s，基于探测耗时粗算，真连接时再更新）
-                    if self.single and isinstance(ms, int) and ms >= 0:
+                    # 单节点 / 分组：测速（经本地代理端口或粗估）
+                    if isinstance(ms, int) and ms >= 0:
                         try:
-                            spd = eng.quick_speed_mbps(n, timeout=4.0)
+                            hp = 10809
+                            try:
+                                hp = int(getattr(outer, "http_port", None) or 10809)
+                            except Exception:
+                                pass
+                            spd = eng.quick_speed_mbps(n, timeout=5.0, http_port=hp)
                             if spd is not None:
                                 nn["speed"] = spd
                         except Exception:
@@ -2809,7 +2792,21 @@ class MainWindow(QMainWindow):
                     if not eng.is_admin():
                         self._ui_log("TUN 需要管理员权限，正在提权重启…", "WARN")
                         try:
-                            # 先关掉本实例代理，避免双开冲突
+                            # 保存当前节点，提权后自动恢复
+                            self._save_state()
+                            flag = Path(getattr(eng, "DATA_DIR", Path("data"))) / "pending_tun.flag"
+                            flag.parent.mkdir(parents=True, exist_ok=True)
+                            key = ""
+                            try:
+                                n = self.current_node or getattr(self, "_preselect_node", None)
+                                if n:
+                                    key = eng.node_key(n)
+                            except Exception:
+                                pass
+                            flag.write_text(key or "1", encoding="utf-8")
+                        except Exception:
+                            pass
+                        try:
                             self._on_stop()
                         except Exception:
                             pass
@@ -2897,25 +2894,44 @@ class MainWindow(QMainWindow):
         try:
             import sys
             flag = Path(eng.DATA_DIR) / "pending_tun.flag" if hasattr(eng, "DATA_DIR") else Path("data") / "pending_tun.flag"
-            need = ("--resume-tun" in sys.argv) or flag.exists()
-            if flag.exists():
-                try:
-                    flag.unlink()
-                except Exception:
-                    pass
+            key = ""
+            try:
+                if flag.exists():
+                    key = (flag.read_text(encoding="utf-8") or "").strip()
+            except Exception:
+                key = ""
+            need = ("--resume-tun" in sys.argv) or bool(key) or flag.exists()
             if not need:
                 return
             if not eng.is_admin():
                 return
-            self._ui_log("管理员模式已就绪，自动恢复 TUN…")
+            # 恢复节点
+            try:
+                if key and key != "1":
+                    for n in self.nodes:
+                        if eng.node_key(n) == key:
+                            self.current_node = n
+                            self._preselect_node = n
+                            break
+            except Exception:
+                pass
+            try:
+                if flag.exists():
+                    flag.unlink()
+            except Exception:
+                pass
+            self._ui_log("管理员模式已就绪，自动恢复节点并开启 TUN…")
             try:
                 self.chk_tun.blockSignals(True)
                 self.chk_tun.setChecked(True)
                 self.chk_tun.blockSignals(False)
             except Exception:
                 pass
-            # 延迟启动，避免卡死在初始化线程
-            QTimer.singleShot(800, lambda: self._tun_start_safe())
+            try:
+                self._refresh_table()
+            except Exception:
+                pass
+            QTimer.singleShot(1000, lambda: self._tun_start_safe())
         except Exception as e:
             self._ui_log(f"恢复 TUN 失败: {e}", "WARN")
 
@@ -3263,9 +3279,6 @@ def _ensure_single_instance() -> bool:
                 box.exec()
             except Exception:
                 pass
-            except Exception:
-                pass
-            # 尝试激活已有窗口
             try:
                 socket = QLocalSocket()
                 socket.connectToServer("OrbitSingleInstance_v1")
@@ -3277,6 +3290,7 @@ def _ensure_single_instance() -> bool:
             except Exception:
                 pass
             return False
+        # resume 时即使互斥仍忙也继续（旧进程即将退出）
         app = QApplication.instance()
         if app is not None:
             app._orbit_mutex = handle
