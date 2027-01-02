@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.25"
+APP_VERSION = "0.1.26"
 
 
 def list_available_cores():
@@ -656,6 +656,32 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
         ],
         "routing": routing,
     }
+
+
+def kill_all_cores(extra_names=None):
+    """强制结束后台核心，避免热切残留占用端口/拖慢速度。"""
+    import sys, subprocess, time
+    names = ["xray.exe", "xray", "sing-box.exe", "sing-box", "mihomo.exe", "mihomo",
+             "hysteria.exe", "hysteria", "hysteria2.exe"]
+    if extra_names:
+        names.extend(extra_names)
+    if sys.platform == "win32":
+        for n in names:
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/IM", n],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=0x08000000,
+                )
+            except Exception:
+                pass
+        time.sleep(0.3)
+    else:
+        for n in names:
+            try:
+                subprocess.run(["pkill", "-f", n], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
 
 
 def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10809) -> str:

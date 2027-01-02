@@ -135,22 +135,58 @@ class StartWorker(QThread):
 
             self.log.emit(f"使用核心: {self.core_key} ({Path(exe).name})", "INFO")
             self.log.emit("配置已生成", "INFO")
+            # 热切前先清掉残留核心，避免双进程抢端口/拖慢
+            try:
+                eng.kill_all_cores()
+            except Exception:
+                pass
+            import time as _time
+            _time.sleep(0.2)
             creation = 0x08000000  # CREATE_NO_WINDOW
+            # 输出写入 logs/core.log，禁止用 PIPE（管道不读会堵死核心，导致热切后极慢）
+            log_dir = Path(core_dir).parent / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            core_log = log_dir / "core.log"
+            try:
+                if core_log.is_file() and core_log.stat().st_size > 2 * 1024 * 1024:
+                    core_log.write_text("", encoding="utf-8")
+            except Exception:
+                pass
+            logf = open(core_log, "a", encoding="utf-8", errors="replace")
+            try:
+                from datetime import datetime as _dt
+                logf.write(f"\n----- {_dt.now().strftime('%Y-%m-%d %H:%M:%S')} [{self.core_key}] start -----\n")
+                logf.flush()
+            except Exception:
+                pass
             self.proc = __import__("subprocess").Popen(
                 cmd, cwd=str(core_dir),
-                stdout=__import__("subprocess").PIPE,
+                stdout=logf,
                 stderr=__import__("subprocess").STDOUT,
                 creationflags=creation if __import__("sys").platform == "win32" else 0,
-                text=True, encoding="utf-8", errors="replace",
             )
-            # 稍等看是否秒退
-            try:
-                out, _ = self.proc.communicate(timeout=1.2)
-            except __import__("subprocess").TimeoutExpired:
-                self.done.emit(True, f"{self.core_key} 已启动")
+            # 等待端口就绪（最多 1.5s），不要 communicate 堵管道
+            _time.sleep(0.35)
+            if self.proc.poll() is not None:
+                try:
+                    logf.flush()
+                except Exception:
+                    pass
+                try:
+                    tail = core_log.read_text(encoding="utf-8", errors="replace")[-1500:]
+                except Exception:
+                    tail = ""
+                msg = (tail or "").strip() or f"{self.core_key} 启动失败，退出码 {self.proc.returncode}"
+                try:
+                    eng.write_core_log(msg, self.core_key)
+                except Exception:
+                    pass
+                self.done.emit(False, msg)
                 return
-            # 秒退 = 失败
-            msg = (out or "").strip() or f"{self.core_key} 启动失败，退出码 {self.proc.returncode}"
+            self.done.emit(True, f"{self.core_key} 已启动")
+            return
+            # 以下保留兼容（不可达）
+            msg = f"{self.core_key} 启动失败"
             try:
                 eng.write_core_log(self.core_key, msg)
             except Exception:
@@ -1536,7 +1572,7 @@ class MainWindow(QMainWindow):
             vals = [
                 "",  # 稍后按显示顺序重编号
                 str(n.get("protocol") or "").upper(),
-                str(n.get("name") or ""),
+                (("● 活动  " if (self.running and self.current_node and eng.node_key(n) == eng.node_key(self.current_node)) else "") + str(n.get("name") or "")),
                 self._mid_ellipsis(str(n.get("address") or ""), 36),
                 str(n.get("port") or ""),
                 str(n.get("network") or n.get("transport") or "-"),
@@ -1547,6 +1583,7 @@ class MainWindow(QMainWindow):
                 str(n.get("traffic") or n.get("node_traffic") or "-"),
                 str(n.get("total_traffic") or "-"),
             ]
+            is_active = bool(self.running and self.current_node and eng.node_key(n) == eng.node_key(self.current_node))
             for col, v in enumerate(vals):
                 item = QTableWidgetItem(str(v))
                 item.setData(Qt.UserRole, eng.node_key(n))
@@ -1554,6 +1591,11 @@ class MainWindow(QMainWindow):
                     item.setToolTip(str(n.get("address") or ""))
                 if col == 7:
                     item.setToolTip(g or "")
+                if is_active:
+                    item.setBackground(QColor("#DBEAFE"))
+                    if col == 2:
+                        item.setForeground(QColor("#DC2626"))
+                        f = item.font(); f.setBold(True); item.setFont(f)
                 if col == 0:
                     item.setData(Qt.DisplayRole, str(shown + 1))
                     item.setData(Qt.UserRole + 1, shown + 1)
@@ -2364,6 +2406,10 @@ class MainWindow(QMainWindow):
             try: self.set_icon_state("connected")
             except Exception: pass
             try:
+                self._refresh_table()
+            except Exception:
+                pass
+            try:
                 self.lbl_local_port.setText(f"本  地:[socks:{self.socks_port}]")
                 self.lbl_lan_port.setText(f"局域网:[http:{self.http_port}]")
             except Exception:
@@ -2416,7 +2462,7 @@ class MainWindow(QMainWindow):
             if getattr(self, "proxy_proc", None) and self.proxy_proc.poll() is None:
                 self.proxy_proc.terminate()
                 try:
-                    self.proxy_proc.wait(timeout=2)
+                    self.proxy_proc.wait(timeout=1.5)
                 except Exception:
                     try:
                         self.proxy_proc.kill()
@@ -2424,10 +2470,18 @@ class MainWindow(QMainWindow):
                         pass
         except Exception as e:
             self._ui_log(f"停止进程异常: {e}", "WARN")
+        try:
+            eng.kill_all_cores()
+        except Exception:
+            pass
         self.proxy_proc = None
         self.running = False
         self._running_core = ""
         self._running_core_ver = ""
+        try:
+            self._refresh_table()
+        except Exception:
+            pass
         try:
             self.set_icon_state("disconnected")
         except Exception:
@@ -2563,8 +2617,7 @@ def main():
     log_dir = Path(sys.executable).resolve().parent / "logs" if getattr(sys, "frozen", False) else Path(__file__).resolve().parent / "logs"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
-        boot = log_dir / "boot.log"
-        boot.write_text(f"Orbit boot ok\n", encoding="utf-8")
+        pass
     except Exception:
         boot = None
 
@@ -2573,7 +2626,7 @@ def main():
             return 0
         win = MainWindow()
         win.show()
-        if boot:
+        if False:  # boot.log 已取消
             try:
                 boot.write_text("MainWindow shown\n", encoding="utf-8")
             except Exception:
@@ -2582,7 +2635,7 @@ def main():
     except Exception:
         err = traceback.format_exc()
         try:
-            if boot:
+            if False:  # boot.log 已取消
                 boot.write_text("CRASH:\n" + err, encoding="utf-8")
             else:
                 Path("orbit_crash.log").write_text(err, encoding="utf-8")
