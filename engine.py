@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.24"
+APP_VERSION = "0.1.25"
 
 
 def list_available_cores():
@@ -225,30 +225,39 @@ def get_log_dir() -> Path:
     d.mkdir(parents=True, exist_ok=True)
     return d
 
-def write_log(msg: str, level: str = "INFO") -> Path:
-    """追加写入 logs/orbit-YYYYMMDD.log，返回日志文件路径"""
-    from datetime import datetime
-    log_dir = get_log_dir()
-    fp = log_dir / f"orbit-{datetime.now().strftime('%Y%m%d')}.log"
-    line = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} [{level}] {msg}\n"
+def write_log(msg: str, level: str = "INFO"):
+    """仅写入：logs/orbit.log（运行）与 logs/orbit-error.log（ERROR/WARN）。"""
     try:
-        with open(fp, "a", encoding="utf-8") as f:
+        from datetime import datetime
+        d = get_core_dir().parent / "logs"
+        d.mkdir(parents=True, exist_ok=True)
+        line = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} [{level}] {msg}\n"
+        with open(d / "orbit.log", "a", encoding="utf-8") as f:
             f.write(line)
+        if level in ("ERROR", "WARN", "WARNING", "FATAL"):
+            with open(d / "orbit-error.log", "a", encoding="utf-8") as f:
+                f.write(line)
     except Exception:
         pass
-    return fp
 
-def write_core_log(name: str, text: str) -> Path:
-    """内核完整输出单独存 logs/core-*.log"""
-    from datetime import datetime
-    log_dir = get_log_dir()
-    fp = log_dir / f"core-{name}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
+
+
+def write_core_log(text: str, core_key: str = "xray"):
+    """核心输出只写一份 logs/core.log（覆盖式追加当天，不按时间戳拆文件）。"""
     try:
-        fp.write_text(text or "", encoding="utf-8", errors="replace")
-        write_log(f"核心输出已写入 {fp.name}", "ERROR" if text else "INFO")
-    except Exception as e:
-        write_log(f"写核心日志失败: {e}", "ERROR")
-    return fp
+        from datetime import datetime
+        d = get_core_dir().parent / "logs"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / "core.log"
+        # 超过 2MB 则截断重写，避免无限膨胀
+        if path.is_file() and path.stat().st_size > 2 * 1024 * 1024:
+            path.write_text("", encoding="utf-8")
+        with open(path, "a", encoding="utf-8", errors="replace") as f:
+            f.write(f"\n----- {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} [{core_key}] -----\n")
+            f.write(text if text.endswith("\n") else text + "\n")
+    except Exception:
+        pass
+
 
 
 def settings_path() -> Path:
@@ -519,9 +528,8 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
     if net == "ws":
         ws: Dict[str, Any] = {"path": path or "/"}
         if host:
+            # Xray 26+：独立 host 字段，不要再写 headers.Host
             ws["host"] = host
-            # headers.Host 在新版已弃用，仍保留兼容旧核心
-            ws["headers"] = {"Host": host}
         stream["wsSettings"] = ws
     elif net == "xhttp":
         xh: Dict[str, Any] = {"path": path or "/", "mode": str(node.get("mode") or "auto")}
@@ -552,72 +560,53 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
     # ---- 扁平 outbound settings（Xray 26 强制）----
     outbound: Dict[str, Any] = {"tag": "proxy", "protocol": proto}
 
-    # 对标 v2rayN / Xray 标准：VMess/VLESS 用 vnext，Trojan/SS 用 servers
+    # Xray 26.12+：VLESS/VMess 出站已取消 vnext，改为 settings 扁平字段
+    # 参考报错: settings.vnext has been removed and migrated to flat settings
     if proto == "vmess":
         outbound["settings"] = {
-            "vnext": [{
-                "address": address,
-                "port": port,
-                "users": [{
-                    "id": str(node.get("uuid") or node.get("id") or ""),
-                    "alterId": int(node.get("alterId") or node.get("aid") or 0),
-                    "security": str(node.get("scy") or node.get("cipher") or "auto"),
-                    "level": 0,
-                }],
-            }]
+            "address": address,
+            "port": port,
+            "id": str(node.get("uuid") or node.get("id") or ""),
+            "alterId": int(node.get("alterId") or node.get("aid") or 0),
+            "security": str(node.get("scy") or node.get("cipher") or "auto"),
         }
         outbound["streamSettings"] = stream
     elif proto == "vless":
-        user: Dict[str, Any] = {
+        settings: Dict[str, Any] = {
+            "address": address,
+            "port": port,
             "id": str(node.get("uuid") or node.get("id") or ""),
-            "encryption": "none",
-            "level": 0,
+            "encryption": str(node.get("encryption") or "none"),
         }
         if node.get("flow"):
-            user["flow"] = str(node.get("flow"))
-        outbound["settings"] = {
-            "vnext": [{
-                "address": address,
-                "port": port,
-                "users": [user],
-            }]
-        }
+            settings["flow"] = str(node.get("flow"))
+        outbound["settings"] = settings
         outbound["streamSettings"] = stream
     elif proto == "trojan":
+        # Trojan 同样扁平
         outbound["settings"] = {
-            "servers": [{
-                "address": address,
-                "port": port,
-                "password": str(node.get("password") or node.get("id") or ""),
-                "level": 0,
-            }]
+            "address": address,
+            "port": port,
+            "password": str(node.get("password") or node.get("id") or ""),
         }
         outbound["streamSettings"] = stream
     elif proto == "shadowsocks":
         outbound["settings"] = {
-            "servers": [{
-                "address": address,
-                "port": port,
-                "method": str(node.get("method") or node.get("cipher") or "aes-128-gcm"),
-                "password": str(node.get("password") or ""),
-                "level": 0,
-            }]
+            "address": address,
+            "port": port,
+            "method": str(node.get("method") or node.get("cipher") or "aes-128-gcm"),
+            "password": str(node.get("password") or ""),
         }
         outbound["streamSettings"] = {"network": "tcp", "security": "none"}
     elif proto in ("socks", "http"):
-        server: Dict[str, Any] = {
+        st: Dict[str, Any] = {
             "address": address,
             "port": port,
         }
-        users = []
         if node.get("user") or node.get("username"):
-            users.append({
-                "user": str(node.get("user") or node.get("username") or ""),
-                "pass": str(node.get("pass") or node.get("password") or ""),
-            })
-        if users:
-            server["users"] = users
-        outbound["settings"] = {"servers": [server]}
+            st["user"] = str(node.get("user") or node.get("username") or "")
+            st["pass"] = str(node.get("pass") or node.get("password") or "")
+        outbound["settings"] = st
         outbound["streamSettings"] = {"network": "tcp", "security": "none"}
     else:
         outbound = {"tag": "proxy", "protocol": "freedom", "settings": {}}
