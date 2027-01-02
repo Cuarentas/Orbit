@@ -25,20 +25,55 @@ import dialogs
 # ─────────────── workers ───────────────
 
 
-def _active_star_icon(size=14):
-    """红色圆形五角星（对齐 Orbit logo-connected 风格）"""
+
+def _load_logo_icon(name: str, size: int = 16) -> QIcon:
+    """从 assets.orb / icons 加载 logo，缩放到 size。"""
+    try:
+        raw = eng.load_icon_bytes(name, search_dirs=[
+            str(Path(getattr(sys, "_MEIPASS", ""))),
+            str(Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent),
+            str(Path(__file__).resolve().parent),
+            ".",
+        ])
+        if raw:
+            pm = QPixmap()
+            pm.loadFromData(raw)
+            if not pm.isNull():
+                return QIcon(pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    except Exception:
+        pass
+    # 回退：本地 icons
+    for base in [
+        Path(sys.executable).parent / "icons" if getattr(sys, "frozen", False) else None,
+        Path(__file__).resolve().parent / "icons",
+        Path("icons"),
+    ]:
+        if not base:
+            continue
+        p = base / name
+        if p.is_file():
+            return QIcon(str(p))
+    return QIcon()
+
+
+def _active_star_icon(size=16, running=False) -> QIcon:
+    """选定=黄星(logo-connecting)，运行=红星(logo-connected)。"""
+    name = "logo-connected.png" if running else "logo-connecting.png"
+    ic = _load_logo_icon(name, size)
+    if not ic.isNull():
+        return ic
+    # 回退绘制
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QBrush(QColor(220, 38, 38)))
+    col = QColor(220, 38, 38) if running else QColor(234, 179, 8)
+    p.setBrush(QBrush(col))
     p.setPen(Qt.NoPen)
-    p.drawEllipse(0, 0, size-1, size-1)
-    # 白星
-    from PySide6.QtCore import QPointF
+    p.drawEllipse(1, 1, size-2, size-2)
     import math
     cx = cy = (size-1)/2
-    r_out, r_in = size*0.38, size*0.16
+    r_out, r_in = size*0.36, size*0.15
     pts = []
     for i in range(10):
         ang = math.radians(-90 + i*36)
@@ -53,6 +88,7 @@ def _active_star_icon(size=14):
     p.drawPath(path)
     p.end()
     return QIcon(pm)
+
 
 def _parse_lat(val):
     """把延迟转成 int；失败返回 None；超时返回 -1。"""
@@ -343,22 +379,26 @@ def _make_tool_icon(kind: str, size: int = 16, color="#3B82F6") -> QIcon:
     p.setBrush(Qt.NoBrush)
     s = float(size)
     if kind == "pencil":
-        # 简洁编辑图标：方框 + 斜向笔
-        pen.setWidthF(1.6)
+        # 文档 + 笔（清晰可辨）
+        pen.setWidthF(1.5)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(int(s*0.18), int(s*0.16), int(s*0.52), int(s*0.64), 3, 3)
-        pen.setWidthF(2.2)
+        # 文档
+        p.drawRoundedRect(int(s*0.16), int(s*0.12), int(s*0.48), int(s*0.70), 2, 2)
+        p.drawLine(QPointF(s*0.26, s*0.30), QPointF(s*0.52, s*0.30))
+        p.drawLine(QPointF(s*0.26, s*0.42), QPointF(s*0.52, s*0.42))
+        p.drawLine(QPointF(s*0.26, s*0.54), QPointF(s*0.44, s*0.54))
+        # 斜笔（笔尖左下）
+        pen.setWidthF(2.0)
         p.setPen(pen)
-        # 笔身
-        p.drawLine(QPointF(s*0.48, s*0.72), QPointF(s*0.82, s*0.28))
-        # 笔尖
+        p.drawLine(QPointF(s*0.55, s*0.78), QPointF(s*0.86, s*0.32))
         tip = QPainterPath()
-        tip.moveTo(s*0.42, s*0.80)
-        tip.lineTo(s*0.52, s*0.68)
-        tip.lineTo(s*0.46, s*0.64)
+        tip.moveTo(s*0.48, s*0.88)
+        tip.lineTo(s*0.60, s*0.72)
+        tip.lineTo(s*0.54, s*0.68)
         tip.closeSubpath()
         p.setBrush(QBrush(QColor(color)))
+        p.setPen(Qt.NoPen)
         p.drawPath(tip)
 
     elif kind == "plus":
@@ -731,8 +771,8 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_table(), 1)
         root.addWidget(self._build_footer())
 
-        self.resize(1180, 800)
-        self.setMinimumSize(1000, 680)
+        self.resize(1080, 780)
+        self.setMinimumSize(960, 680)
         self.setStyleSheet("QMainWindow{background:#F3F4F6;}""QPushButton{border-radius:8px;}""QLineEdit{border-radius:14px;}""QComboBox{border-radius:6px;}")
 
         # 启动/停止不在顶栏占位，走菜单与托盘（对标 v2rayN）
@@ -2223,9 +2263,9 @@ class MainWindow(QMainWindow):
                 item.setData(Qt.UserRole, eng.node_key(n))
                 if col == 2 and is_active:
                     try:
-                        item.setIcon(_active_star_icon(14))
+                        item.setIcon(_active_star_icon(16, running=is_running))
                     except Exception:
-                        item.setText("★ " + str(n.get("name") or ""))
+                        pass
                 if col == 3:
                     item.setToolTip(str(n.get("address") or ""))
                 if col == 7:
@@ -2265,6 +2305,23 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+
+
+    def _fit_table_cols(self):
+        """压缩空白，总下载列贴齐右侧工具区。"""
+        try:
+            hdr = self.table.horizontalHeader()
+            hdr.setStretchLastSection(False)
+            # 合理默认宽
+            widths = {
+                0: 40, 1: 64, 2: 160, 3: 140, 4: 52, 5: 72, 6: 48, 7: 88,
+                8: 72, 9: 80, 10: 72, 11: 72, 12: 72, 13: 72,
+            }
+            for c, w in widths.items():
+                if c < self.table.columnCount():
+                    self.table.setColumnWidth(c, w)
+        except Exception:
+            pass
 
     def _renumber_rows(self):
         """排序后序号始终按当前可见顺序 1..n"""
@@ -3114,6 +3171,11 @@ class MainWindow(QMainWindow):
                                 self.tray.hide()
                         except Exception:
                             pass
+                        try:
+                            if getattr(self, "_local_server", None):
+                                self._local_server.close()
+                        except Exception:
+                            pass
                         ok = eng.restart_as_user()
                         if ok is False:
                             self._ui_log("降权重启失败，请手动关闭后普通方式打开", "WARN")
@@ -3547,7 +3609,7 @@ def _ensure_single_instance() -> bool:
         handle = kernel32.CreateMutexW(None, False, "Global\\OrbitProxySingleInstance_v040")
         err = kernel32.GetLastError()
         import sys as _sys, time as _time
-        resume = "--resume-tun" in getattr(_sys, "argv", [])
+        resume = ("--resume-tun" in getattr(_sys, "argv", [])) or ("--drop-admin" in getattr(_sys, "argv", []))
         if err == 183 and resume:
             # 提权重启：等待旧进程释放互斥
             for _ in range(30):
