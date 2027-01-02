@@ -1,8 +1,3 @@
-# -*- coding: utf-8 -*-
-"""
-Orbit v0.1.0 — PySide6 UI（可整体缩放，避免 CustomTkinter 黑屏/裁切）
-业务逻辑见 engine.py；旧版 CTk 界面已停止维护。
-"""
 from __future__ import annotations
 
 import json
@@ -28,6 +23,20 @@ import engine as eng
 import dialogs
 
 # ─────────────── workers ───────────────
+
+
+def _parse_lat(val):
+    """把延迟转成 int；失败返回 None；超时返回 -1。"""
+    if val is None or val == "" or val == -2:
+        return None
+    if val == -1 or val == "超时":
+        return -1
+    try:
+        return int(float(val))
+    except Exception:
+        return None
+
+
 
 class LatencyWorker(QThread):
     progress = Signal(int, int)
@@ -402,6 +411,18 @@ class ToggleSwitch(QCheckBox):
         super().mouseReleaseEvent(event)
 
 
+
+
+def _parse_lat(val):
+    """把延迟转成 int；失败返回 None。"""
+    if val is None or val == "" or val == -2:
+        return None
+    if val == -1 or val == "超时":
+        return -1
+    try:
+        return int(float(val))
+    except Exception:
+        return None
 
 class MainWindow(QMainWindow):
     """Orbit UI — 对标 v2rayN 布局（框架优先）"""
@@ -2119,10 +2140,7 @@ class MainWindow(QMainWindow):
                 if col == 7:
                     item.setToolTip(g or "")
                 if col == 8:
-                    try:
-                        lat_n = int(lat) if lat is not None and str(lat).lstrip("-").isdigit() else lat
-                    except Exception:
-                        lat_n = lat
+                    lat_n = _parse_lat(lat)
                     if isinstance(lat_n, int) and lat_n >= 0:
                         item.setData(Qt.UserRole + 1, lat_n)
                     else:
@@ -2132,21 +2150,18 @@ class MainWindow(QMainWindow):
                     item.setForeground(fg if col != 2 else (name_color or fg))
                     if col == 2:
                         f = item.font(); f.setBold(True); item.setFont(f)
-                # 延迟色最后画，避免被活动行前景覆盖：<500绿 500-999橙 >=1000红 超时红
+                # 延迟颜色（最后上色）：<500绿 500-999黄 >=1000红 超时红
                 if col == 8:
-                    try:
-                        lat_n = int(lat) if lat is not None and str(lat).lstrip("-").isdigit() else lat
-                    except Exception:
-                        lat_n = lat
-                    if isinstance(lat_n, int) and lat_n >= 0:
-                        if lat_n < 500:
-                            item.setForeground(QColor("#16A34A"))
-                        elif lat_n < 1000:
-                            item.setForeground(QColor("#EA580C"))
-                        else:
-                            item.setForeground(QColor("#DC2626"))
-                    elif lat_n == -1 or str(lat_s) == "超时":
+                    lat_n = _parse_lat(lat)
+                    if lat_s == "超时" or lat_n == -1:
                         item.setForeground(QColor("#DC2626"))
+                    elif isinstance(lat_n, int) and lat_n >= 0:
+                        if lat_n < 500:
+                            item.setForeground(QColor("#16A34A"))  # 绿
+                        elif lat_n < 1000:
+                            item.setForeground(QColor("#EAB308"))  # 黄
+                        else:
+                            item.setForeground(QColor("#DC2626"))  # 红
                 self.table.setItem(row, col, item)
         self.table.blockSignals(False)
         try:
@@ -2398,7 +2413,7 @@ class MainWindow(QMainWindow):
         try:
             others = [g for g in self._groups if g != "所有"]
             others.sort(key=lambda g: int((self._group_meta.get(g) or {}).get("sort") or 0))
-            self._groups = ["所有"] + others
+            self._groups = ["所有"] + (["收藏"] if "收藏" in others else []) + [g for g in others if g != "收藏"]
             self._rebuild_group_chips()
         except Exception:
             pass
@@ -2644,7 +2659,8 @@ class MainWindow(QMainWindow):
         for g in names:
             if g not in ordered:
                 ordered.append(g)
-        self._groups = ["所有"] + ordered + (["收藏"] if has_fav else [])
+        # 「收藏」固定在「所有」后面
+        self._groups = ["所有"] + (["收藏"] if has_fav else []) + ordered
 
     def _on_table_context_menu(self, pos):
 
