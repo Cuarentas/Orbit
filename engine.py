@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.32"
+APP_VERSION = "0.1.33"
 
 
 def list_available_cores():
@@ -207,6 +207,40 @@ def pick_core_for_node(node):
         return k, cores[k]
     return "xray", None
 
+
+
+def is_admin() -> bool:
+    import sys
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def ensure_admin():
+    """非管理员时重新以管理员启动。"""
+    import sys, os
+    if sys.platform != "win32" or is_admin():
+        return False
+    try:
+        import ctypes
+        if getattr(sys, "frozen", False):
+            exe = sys.executable
+            params = " ".join(f'"{a}"' for a in sys.argv[1:]) if len(sys.argv) > 1 else ""
+        else:
+            exe = sys.executable
+            script = os.path.abspath(sys.argv[0])
+            rest = " ".join(f'"{a}"' for a in sys.argv[1:])
+            params = f'"{script}"' + (f" {rest}" if rest else "")
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params or None, None, 1)
+        if int(ret) > 32:
+            sys.exit(0)
+    except Exception:
+        pass
+    return False
 
 
 def get_base_dir() -> Path:
@@ -686,10 +720,13 @@ def build_xray_config(node: dict, socks_port: int = 10808, http_port: int = 1080
 
 
 def kill_all_cores(extra_names=None):
-    """强制结束后台核心，避免热切残留占用端口/拖慢速度。"""
+    """强制结束后台核心，避免热切残留占用端口。"""
     import sys, subprocess, time
-    names = ["xray.exe", "xray", "sing-box.exe", "sing-box", "mihomo.exe", "mihomo",
-             "hysteria.exe", "hysteria", "hysteria2.exe"]
+    names = [
+        "xray.exe", "xray", "sing-box.exe", "sing-box", "singbox.exe",
+        "mihomo.exe", "mihomo", "ClashMeta.exe", "clash-meta.exe", "clash.exe",
+        "hysteria.exe", "hysteria", "hysteria2.exe",
+    ]
     if extra_names:
         names.extend(extra_names)
     if sys.platform == "win32":
@@ -698,7 +735,7 @@ def kill_all_cores(extra_names=None):
                 subprocess.run(
                     ["taskkill", "/F", "/IM", n],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    creationflags=0x08000000,
+                    creationflags=0x08000000, timeout=5,
                 )
             except Exception:
                 pass
@@ -709,6 +746,7 @@ def kill_all_cores(extra_names=None):
                 subprocess.run(["pkill", "-f", n], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except Exception:
                 pass
+
 
 
 def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10809) -> str:

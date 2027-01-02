@@ -78,6 +78,12 @@ class StartWorker(QThread):
 
     def run(self):
         try:
+            try:
+                eng.kill_all_cores()
+            except Exception:
+                pass
+            import time as _t
+            _t.sleep(0.35)
             key, exe = eng.pick_core_for_node(self.node)
             # TUN 优先 mihomo / sing-box（Xray Win 下 TUN 支持弱）
             if self.tun:
@@ -1734,6 +1740,8 @@ class MainWindow(QMainWindow):
         for n in self.nodes:
             if not isinstance(n, dict):
                 continue
+            if not str(n.get("address") or "").strip() and not str(n.get("name") or "").strip():
+                continue
             g = str(n.get("_group") or n.get("group") or "")
             if self._active_group != "所有" and g != self._active_group:
                 continue
@@ -2501,78 +2509,73 @@ class MainWindow(QMainWindow):
 
 
 
+
     def _on_tun_toggled(self, checked: bool):
-        """开启/关闭 TUN。开启时会启动/热重启核心；关闭时停止并清理路由与系统代理。"""
-        if checked:
-            # 检查核心
-            has = eng.find_core_exe("mihomo") or eng.find_core_exe("sing-box")
-            if not has:
-                self._ui_log("TUN 需要 core 目录中的 mihomo 或 sing-box，未找到核心", "ERROR")
-                try:
+        """开启/关闭 TUN。失败时不闪退，自动清理。"""
+        try:
+            if checked:
+                has = eng.find_core_exe("mihomo") or eng.find_core_exe("sing-box")
+                if not has:
+                    self._ui_log("TUN 需要 core 中的 mihomo 或 sing-box", "ERROR")
                     self.chk_tun.blockSignals(True)
                     self.chk_tun.setChecked(False)
                     self.chk_tun.blockSignals(False)
-                except Exception:
-                    pass
-                return
-            node = self.current_node or self._selected_node()
-            if not node:
-                self._ui_log("请先选定节点再开启 TUN", "WARN")
-                try:
+                    return
+                node = self.current_node or getattr(self, "_preselect_node", None) or self._selected_node()
+                if not node:
+                    self._ui_log("请先回车正式选定节点再开 TUN", "WARN")
                     self.chk_tun.blockSignals(True)
                     self.chk_tun.setChecked(False)
                     self.chk_tun.blockSignals(False)
+                    return
+                self.current_node = node
+                self._ui_log("正在开启 TUN…")
+                try:
+                    eng.set_windows_proxy(False, self.socks_port, self.http_port)
                 except Exception:
                     pass
-                return
-            self.current_node = node
-            self._ui_log("正在开启 TUN（mihomo/sing-box，请使用管理员权限）…")
-            try:
-                self.set_icon_state("tun")
-            except Exception:
-                pass
-            # TUN 模式不走系统代理，先清掉避免双通道
-            try:
-                eng.set_windows_proxy(False, self.socks_port, self.http_port)
-            except Exception:
-                pass
-            try:
-                # 无论是否已在运行，都（重新）启动
-                self.running = False  # 让 _on_start 走完整启动
+                try:
+                    eng.kill_all_cores()
+                except Exception:
+                    pass
+                self.running = False
+                self.proxy_proc = None
                 self._on_start()
-            except Exception as e:
-                self._ui_log(f"TUN 启动失败: {e}", "ERROR")
+            else:
+                self._ui_log("正在关闭 TUN 并清理…")
                 try:
-                    self.chk_tun.blockSignals(True)
-                    self.chk_tun.setChecked(False)
-                    self.chk_tun.blockSignals(False)
+                    self._on_stop()
+                except Exception as e:
+                    self._ui_log(f"关闭 TUN: {e}", "WARN")
+                try:
+                    eng.kill_all_cores()
                 except Exception:
                     pass
-        else:
-            self._ui_log("正在关闭 TUN 并清理…")
+                try:
+                    eng.set_windows_proxy(False, self.socks_port, self.http_port)
+                except Exception:
+                    pass
+                try:
+                    self.set_icon_state("disconnected")
+                except Exception:
+                    pass
+                self._apply_status()
+        except Exception as e:
+            self._ui_log(f"TUN 操作异常: {e}", "ERROR")
             try:
-                self._on_stop()
-            except Exception as e:
-                self._ui_log(f"关闭 TUN 异常: {e}", "WARN")
+                self.chk_tun.blockSignals(True)
+                self.chk_tun.setChecked(False)
+                self.chk_tun.blockSignals(False)
+            except Exception:
+                pass
             try:
                 eng.kill_all_cores()
-            except Exception:
-                pass
-            try:
                 eng.set_windows_proxy(False, self.socks_port, self.http_port)
-            except Exception:
-                pass
-            try:
-                self.set_icon_state("disconnected")
-            except Exception:
-                pass
-            try:
-                self._apply_status()
             except Exception:
                 pass
 
     def _on_start(self):
-        node = self._selected_node()
+        node = self.current_node or getattr(self, "_preselect_node", None) or self._selected_node()
         if self.running:
             # 热切（对标 Mobility）：只停核心，不清除系统代理，不回切 10808
             self._ui_log("热切节点：重启核心…")
@@ -2950,4 +2953,8 @@ def main():
 
 
 if __name__ == "__main__":
+    try:
+        eng.ensure_admin()
+    except Exception:
+        pass
     sys.exit(main())
