@@ -1,3 +1,0 @@
-star-dynamic-v4
-fixed rings; rotating star+arcs
-warning: rotate+flash
