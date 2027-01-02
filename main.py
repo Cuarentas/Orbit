@@ -1219,7 +1219,25 @@ class MainWindow(QMainWindow):
 
     def _quit_app(self):
         try:
+            if getattr(self, "chk_tun", None):
+                try:
+                    self.chk_tun.blockSignals(True)
+                    self.chk_tun.setChecked(False)
+                    self.chk_tun.blockSignals(False)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
             self._on_stop()
+        except Exception:
+            pass
+        try:
+            eng.kill_all_cores()
+        except Exception:
+            pass
+        try:
+            eng.set_windows_proxy(False, getattr(self, "socks_port", 10808), getattr(self, "http_port", 10809))
         except Exception:
             pass
         QApplication.instance().quit()
@@ -2478,22 +2496,70 @@ class MainWindow(QMainWindow):
 
 
     def _on_tun_toggled(self, checked: bool):
-        """开启/关闭 TUN：运行中则热重启核心。"""
+        """开启/关闭 TUN。开启时会启动/热重启核心；关闭时停止并清理路由与系统代理。"""
         if checked:
-            self._ui_log("已请求开启 TUN（需管理员权限，使用 mihomo/sing-box）")
+            # 检查核心
+            has = eng.find_core_exe("mihomo") or eng.find_core_exe("sing-box")
+            if not has:
+                self._ui_log("TUN 需要 core 目录中的 mihomo 或 sing-box，未找到核心", "ERROR")
+                try:
+                    self.chk_tun.blockSignals(True)
+                    self.chk_tun.setChecked(False)
+                    self.chk_tun.blockSignals(False)
+                except Exception:
+                    pass
+                return
+            node = self.current_node or self._selected_node()
+            if not node:
+                self._ui_log("请先选定节点再开启 TUN", "WARN")
+                try:
+                    self.chk_tun.blockSignals(True)
+                    self.chk_tun.setChecked(False)
+                    self.chk_tun.blockSignals(False)
+                except Exception:
+                    pass
+                return
+            self.current_node = node
+            self._ui_log("正在开启 TUN（mihomo/sing-box，请使用管理员权限）…")
             try:
                 self.set_icon_state("tun")
             except Exception:
                 pass
-        else:
-            self._ui_log("已关闭 TUN")
-        if self.running and self.current_node:
-            # 热重启以应用 TUN 配置
+            # TUN 模式不走系统代理，先清掉避免双通道
             try:
+                eng.set_windows_proxy(False, self.socks_port, self.http_port)
+            except Exception:
+                pass
+            try:
+                # 无论是否已在运行，都（重新）启动
+                self.running = False  # 让 _on_start 走完整启动
                 self._on_start()
             except Exception as e:
-                self._ui_log(f"TUN 切换失败: {e}", "ERROR")
+                self._ui_log(f"TUN 启动失败: {e}", "ERROR")
+                try:
+                    self.chk_tun.blockSignals(True)
+                    self.chk_tun.setChecked(False)
+                    self.chk_tun.blockSignals(False)
+                except Exception:
+                    pass
         else:
+            self._ui_log("正在关闭 TUN 并清理…")
+            try:
+                self._on_stop()
+            except Exception as e:
+                self._ui_log(f"关闭 TUN 异常: {e}", "WARN")
+            try:
+                eng.kill_all_cores()
+            except Exception:
+                pass
+            try:
+                eng.set_windows_proxy(False, self.socks_port, self.http_port)
+            except Exception:
+                pass
+            try:
+                self.set_icon_state("disconnected")
+            except Exception:
+                pass
             try:
                 self._apply_status()
             except Exception:
@@ -2634,9 +2700,17 @@ class MainWindow(QMainWindow):
                 self.lbl_lan_port.setText(f"局域网:[http:{self.http_port}]")
             except Exception:
                 pass
-            # 热切后确保系统代理仍指向当前端口
+            # 热切后确保系统代理仍指向当前端口（TUN 模式不设系统代理）
             try:
-                if "自动配置" in (self.cmb_sysproxy.currentText() or ""):
+                tun_on = bool(getattr(self, "chk_tun", None) and self.chk_tun.isChecked())
+                if tun_on:
+                    eng.set_windows_proxy(False, self.socks_port, self.http_port)
+                    self._ui_log("TUN 模式：不设置系统代理")
+                    try:
+                        self.set_icon_state("tun")
+                    except Exception:
+                        pass
+                elif "自动配置" in (self.cmb_sysproxy.currentText() or ""):
                     def _set_px():
                         r = eng.set_windows_proxy(True, self.socks_port, getattr(self, "_proxy_http_port", None) or self.http_port)
                         self._ui_log(f"系统代理: {r} → 127.0.0.1:{self.http_port}")

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.30"
+APP_VERSION = "0.1.31"
 
 
 def list_available_cores():
@@ -474,9 +474,31 @@ def parse_nodes_any(text: str) -> List[dict]:
 
 def find_core_exe(name: str) -> Optional[Path]:
     core = get_core_dir()
-    for cand in (core / f"{name}.exe", core / name, get_base_dir() / f"{name}.exe"):
-        if cand.exists():
+    base = get_base_dir()
+    names = {
+        "mihomo": ["mihomo.exe", "mihomo", "clash-meta.exe", "ClashMeta.exe", "clash.exe"],
+        "sing-box": ["sing-box.exe", "sing-box", "singbox.exe"],
+        "xray": ["xray.exe", "xray", "xray-core.exe"],
+        "hysteria": ["hysteria.exe", "hysteria", "hysteria2.exe"],
+    }
+    cands = []
+    for n in names.get(name, [f"{name}.exe", name]):
+        cands.extend([core / n, base / n, core / "bin" / n])
+    for cand in cands:
+        if cand.exists() and cand.is_file():
             return cand
+    # 模糊匹配
+    try:
+        key = name.lower().replace("-", "")
+        for folder in (core, base, core / "bin"):
+            if not folder.is_dir():
+                continue
+            for p in folder.iterdir():
+                if p.is_file() and key in p.name.lower().replace("-", ""):
+                    if p.suffix.lower() in (".exe", "") or not p.suffix:
+                        return p
+    except Exception:
+        pass
     return None
 
 
@@ -685,7 +707,7 @@ def kill_all_cores(extra_names=None):
 
 
 def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10809) -> str:
-    """对标 Mobility / v2rayN：写入 WinINET 系统代理并刷新。"""
+    """写入/清除 WinINET 系统代理，并刷新；关闭时顺带 reset WinHTTP，避免影响其它代理软件。"""
     import sys
     if sys.platform != "win32":
         return "非 Windows"
@@ -698,7 +720,6 @@ def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10
         )
         if enable:
             hp = int(http_port)
-            # 同时写通用形式与协议前缀，兼容不同 Windows / 浏览器
             server = f"http=127.0.0.1:{hp};https=127.0.0.1:{hp}"
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1)
             winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, server)
@@ -719,10 +740,22 @@ def set_windows_proxy(enable: bool, socks_port: int = 10808, http_port: int = 10
         try:
             import ctypes
             internet_set_option = ctypes.windll.Wininet.InternetSetOptionW
+            # INTERNET_OPTION_SETTINGS_CHANGED=39, INTERNET_OPTION_REFRESH=37
             internet_set_option(0, 39, 0, 0)
             internet_set_option(0, 37, 0, 0)
         except Exception:
             pass
+        if not enable:
+            # 清除 WinHTTP 代理，避免其它软件读到残留
+            try:
+                import subprocess
+                subprocess.run(
+                    ["netsh", "winhttp", "reset", "proxy"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=0x08000000, timeout=5,
+                )
+            except Exception:
+                pass
         return "ok" if enable else "cleared"
     except Exception as e:
         return f"失败: {e}"
