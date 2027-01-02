@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-APP_VERSION = "0.1.47"
+APP_VERSION = "0.1.48"
 
 
 def list_available_cores():
@@ -1521,3 +1521,19 @@ def reset_system_proxy_full():
             )
     except Exception:
         pass
+
+
+def restart_as_user(extra_args=None):
+    """以普通用户重新启动当前程序，并退出本进程（用于退出 TUN 后降权）。"""
+    import sys, os, subprocess
+    try:
+        args = list(extra_args or [])
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable] + [a for a in sys.argv[1:] if a not in ("--resume-tun",)] + args
+        else:
+            cmd = [sys.executable, os.path.abspath(sys.argv[0])] + [a for a in sys.argv[1:] if a not in ("--resume-tun",)] + args
+        # 非 elevate 启动
+        subprocess.Popen(cmd, cwd=os.getcwd())
+        os._exit(0)
+    except Exception:
+        return False

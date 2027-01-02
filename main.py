@@ -305,7 +305,7 @@ def _make_tool_icon(kind: str, size: int = 16, color="#3B82F6") -> QIcon:
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
     if kind in ('pencil', 'edit', 'pen'):
-        p.translate(size, 0); p.scale(-1, 1)  # 纠正镜像
+        pass  # 不镜像：笔尖左下、笔头右上
     pen = QPen(QColor(color))
     pen.setWidthF(1.7)
     pen.setCapStyle(Qt.RoundCap)
@@ -314,23 +314,27 @@ def _make_tool_icon(kind: str, size: int = 16, color="#3B82F6") -> QIcon:
     p.setBrush(Qt.NoBrush)
     s = float(size)
     if kind == "pencil":
-        # 记事本+笔 = 编辑
-        pen.setWidthF(1.4)
+        # 笔尖左下、笔杆右上（不镜像）
+        pen.setWidthF(1.5)
         p.setPen(pen)
-        p.drawRoundedRect(int(s * 0.14), int(s * 0.10), int(s * 0.50), int(s * 0.76), 2, 2)
-        p.drawLine(QPointF(s * 0.24, s * 0.30), QPointF(s * 0.52, s * 0.30))
-        p.drawLine(QPointF(s * 0.24, s * 0.46), QPointF(s * 0.52, s * 0.46))
-        p.drawLine(QPointF(s * 0.24, s * 0.62), QPointF(s * 0.44, s * 0.62))
-        pen.setWidthF(1.8)
+        # 记事本
+        p.drawRoundedRect(int(s * 0.12), int(s * 0.14), int(s * 0.48), int(s * 0.70), 2, 2)
+        p.drawLine(QPointF(s * 0.22, s * 0.32), QPointF(s * 0.48, s * 0.32))
+        p.drawLine(QPointF(s * 0.22, s * 0.46), QPointF(s * 0.48, s * 0.46))
+        p.drawLine(QPointF(s * 0.22, s * 0.60), QPointF(s * 0.42, s * 0.60))
+        # 斜笔：笔尖左下 → 笔头右上
+        pen.setWidthF(2.0)
         p.setPen(pen)
         p.setBrush(QBrush(QColor(color)))
         tip = QPainterPath()
-        tip.moveTo(s * 0.58, s * 0.72)
-        tip.lineTo(s * 0.90, s * 0.38)
-        tip.lineTo(s * 0.78, s * 0.28)
-        tip.lineTo(s * 0.48, s * 0.62)
+        tip.moveTo(s * 0.28, s * 0.88)   # 笔尖
+        tip.lineTo(s * 0.40, s * 0.72)
+        tip.lineTo(s * 0.34, s * 0.68)
         tip.closeSubpath()
         p.drawPath(tip)
+        p.drawLine(QPointF(s * 0.38, s * 0.70), QPointF(s * 0.82, s * 0.22))  # 笔杆
+        p.setBrush(QBrush(QColor(color)))
+        p.drawEllipse(QPointF(s * 0.84, s * 0.20), s * 0.06, s * 0.06)  # 笔头
 
     elif kind == "plus":
         p.drawLine(QPointF(s*0.5, s*0.22), QPointF(s*0.5, s*0.78))
@@ -494,21 +498,36 @@ class MainWindow(QMainWindow):
         # 预选节点仅用于后续回车确认，这里不写入 current_node
         self._preselect_node = self._selected_node()
 
-    def _confirm_select_node(self, node: dict):
-
-        """正式选定：记录当前节点、刷新「★」标记、更新底栏，不启动核心。"""
-        if not node:
-            return
-        # 用列表中的完整节点，避免热切/副本丢字段导致空白行
-        full = node
+    def _resolve_full_node(self, node):
+        """用节点列表中的完整字典，避免热切后丢字段。"""
+        if not node or not isinstance(node, dict):
+            return node
         try:
             key = eng.node_key(node)
             for n in (self.nodes or []):
                 if eng.node_key(n) == key:
-                    full = n
-                    break
+                    return n
         except Exception:
             pass
+        try:
+            addr = str(node.get("address") or "")
+            port = str(node.get("port") or "")
+            name = str(node.get("name") or "")
+            for n in (self.nodes or []):
+                if str(n.get("address") or "") == addr and str(n.get("port") or "") == port:
+                    if not name or str(n.get("name") or "") == name:
+                        return n
+        except Exception:
+            pass
+        return node
+
+    def _confirm_select_node(self, node: dict):
+
+
+        """正式选定：记录当前节点、刷新「★」标记、更新底栏，不启动核心。"""
+        if not node:
+            return
+        full = self._resolve_full_node(node)
         self.current_node = full
         self._preselect_node = full
         try:
@@ -974,9 +993,10 @@ class MainWindow(QMainWindow):
         btn_log_copy.setText("复制")
         btn_log_copy.setToolTip("复制日志")
         btn_log_copy.setFixedHeight(26)
+        btn_log_copy.setFixedWidth(40)
         btn_log_copy.setStyleSheet(
-            "QToolButton{border:1px solid #E5E7EB;border-radius:6px;padding:2px 10px;"
-            "background:#fff;color:#374151;font-size:12px;}"
+            "QToolButton{border:1px solid #E5E7EB;border-radius:6px;padding:2px 4px;"
+            "background:#fff;color:#374151;font-size:12px;min-width:36px;max-width:42px;}"
             "QToolButton:hover{background:#F3F4F6;}"
         )
         btn_log_copy.clicked.connect(self._copy_log)
@@ -984,9 +1004,10 @@ class MainWindow(QMainWindow):
         btn_log_clear.setText("清空")
         btn_log_clear.setToolTip("清空日志")
         btn_log_clear.setFixedHeight(26)
+        btn_log_clear.setFixedWidth(40)
         btn_log_clear.setStyleSheet(
-            "QToolButton{border:1px solid #E5E7EB;border-radius:6px;padding:2px 10px;"
-            "background:#fff;color:#374151;font-size:12px;}"
+            "QToolButton{border:1px solid #E5E7EB;border-radius:6px;padding:2px 4px;"
+            "background:#fff;color:#374151;font-size:12px;min-width:36px;max-width:42px;}"
             "QToolButton:hover{background:#F3F4F6;}"
         )
         btn_log_clear.clicked.connect(self._clear_log)
@@ -2055,11 +2076,20 @@ class MainWindow(QMainWindow):
             pass
 
     def _purge_empty_nodes(self):
-        # 必须有地址，避免出现仅「★ 名称」的空白行
-        self.nodes = [
-            n for n in (self.nodes or [])
-            if isinstance(n, dict) and str(n.get("address") or "").strip()
-        ]
+        # 必须有地址+协议/端口，避免「仅 ★ 名称」空白行
+        cleaned = []
+        for n in (self.nodes or []):
+            if not isinstance(n, dict):
+                continue
+            addr = str(n.get("address") or "").strip()
+            proto = str(n.get("protocol") or "").strip()
+            port = str(n.get("port") or "").strip()
+            if not addr:
+                continue
+            if not proto and not port:
+                continue
+            cleaned.append(n)
+        self.nodes = cleaned
 
     def _refresh_table(self, filter_kw: str = None):
         try:
@@ -2075,6 +2105,8 @@ class MainWindow(QMainWindow):
             if not isinstance(n, dict):
                 continue
             if not str(n.get("address") or "").strip():
+                continue
+            if not str(n.get("protocol") or "").strip() and not str(n.get("port") or "").strip():
                 continue
             g = str(n.get("_group") or n.get("group") or "")
             if getattr(self, "_active_group", "所有") != "所有" and g != self._active_group:
@@ -3006,7 +3038,22 @@ class MainWindow(QMainWindow):
                     self._update_title()
                 except Exception:
                     pass
-                self._ui_log("TUN 已关闭，已恢复常规模式（可再拖入节点）")
+                self._ui_log("TUN 已关闭，已恢复常规模式")
+                # 若当前是管理员，自动重启为普通用户
+                try:
+                    if eng.is_admin():
+                        self._ui_log("正在以普通权限重新启动…")
+                        try:
+                            self.hide()
+                            if getattr(self, "tray", None):
+                                self.tray.hide()
+                        except Exception:
+                            pass
+                        eng.restart_as_user()
+                        return
+                except Exception as e:
+                    self._ui_log(f"降权重启失败（可手动重开）: {e}", "WARN")
+
         except Exception as e:
             self._ui_log(f"TUN 操作异常: {e}", "ERROR")
             try:
@@ -3261,12 +3308,7 @@ class MainWindow(QMainWindow):
             try:
                 wn = getattr(self._start_worker, "node", None)
                 if wn:
-                    key = eng.node_key(wn)
-                    full = wn
-                    for n in (self.nodes or []):
-                        if eng.node_key(n) == key:
-                            full = n
-                            break
+                    full = self._resolve_full_node(wn)
                     self.current_node = full
                     self._preselect_node = full
             except Exception:
