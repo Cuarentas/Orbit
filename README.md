@@ -88,14 +88,14 @@ Orbit 是面向 Windows 的绿色便携代理客户端，目标是在尽量少�
 | `core/geosite.dat` | [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community) — 域名分流数据 |
 | `core/wintun.dll` | WireGuard 用户态驱动 — Windows TUN |
 
-> 请勿单独移动 `Orbit.exe` 而丢掉 `core` 目录，否则无法启动核心。
+> 请勿单独移动 Orbit.exe 而丢掉 `core` 目录，否则无法启动核心。
 
 ---
 
 ## 快速开始
 
 1. 从 [Releases](../../releases/latest) 下载 **Orbit.zip** 并解压（保留 `core` 文件夹）
-2. 运行 `Orbit.exe`
+2. 运行 Orbit.exe
 3. 加载订阅或导入节点 → 测速 → 启动
 
 ---
